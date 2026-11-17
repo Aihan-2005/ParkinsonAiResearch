@@ -1,4 +1,4 @@
-"""Check the Image input contract and save a development-only visual review."""
+
 from __future__ import annotations
 
 import argparse
