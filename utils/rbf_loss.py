@@ -1,4 +1,4 @@
-"""Margin objective and strict four-group checks for thesis-oriented DeepRBF."""
+
 from __future__ import annotations
 
 import math
@@ -16,7 +16,7 @@ FOUR_GROUP_NAMES = (
 
 
 def deep_rbf_group_counts(targets: torch.Tensor, clinical_targets: torch.Tensor) -> dict[str, int]:
-    """Count the four groups used by the Deep-RBF objective."""
+
     if targets.ndim != 1 or clinical_targets.shape != targets.shape:
         raise ValueError("Expected one expert and one clinical label per sample")
     if targets.dtype != torch.long or clinical_targets.dtype != torch.long:
@@ -38,15 +38,7 @@ def deep_rbf_group_counts(targets: torch.Tensor, clinical_targets: torch.Tensor)
 
 
 class DeepRBFLoss(nn.Module):
-    """Known/rejected margin objective.
 
-    Known example: d_y + sum_{j != y} relu(alpha - d_j).
-    Expert-Unknown example: sum_j relu(lambda - d_j).
-
-    ``require_all_groups=True`` is used by the thesis training entry point.
-    The permissive default is retained for small isolated loss experiments and
-    explicit ablations; it must not be used silently in a thesis training run.
-    """
 
     def __init__(
         self,

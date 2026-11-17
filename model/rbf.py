@@ -1,4 +1,4 @@
-"""Thesis-oriented class-specific affine Deep-RBF head."""
+
 from __future__ import annotations
 
 import math
@@ -9,11 +9,8 @@ from torch import nn
 
 
 class DeepRBF(nn.Module):
-    """Two class-specific affine distance units over frozen backbone features.
 
-    For each class c: d_c(x) = || A_c^T f(x) + b_c ||_p.
-    ``rbf_dim=64`` is a documented project default, not a recovered thesis value.
-    """
+
 
     def __init__(
         self,
@@ -58,12 +55,8 @@ def reject_distances(
     distance_threshold: float,
     gap_threshold: float,
 ) -> tuple[torch.Tensor, list[str]]:
-    """Apply the thesis-style rejection rule; clinical labels are never inputs.
 
-    Reject if both distances exceed the radius, or if both are strictly inside
-    it and their gap is below delta. Exact ties are rejected deterministically.
-    Control=0, Parkinson=1, Unknown=2. Comparisons are strict.
-    """
+
     if any(not math.isfinite(float(v)) or float(v) < 0
            for v in (distance_threshold, gap_threshold)):
         raise ValueError("Rejection thresholds must be finite and nonnegative")

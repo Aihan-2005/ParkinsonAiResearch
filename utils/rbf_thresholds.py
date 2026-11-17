@@ -1,4 +1,4 @@
-"""Validation-only threshold search for the thesis-oriented DeepRBF model."""
+
 from __future__ import annotations
 
 import math
@@ -20,11 +20,8 @@ def clinical_image_metrics(
     *,
     sample_unit: str = "images",
 ) -> dict:
-    """Score predictions against clinical references (0=Control, 1=Parkinson).
 
-    Missing/unknown clinical references (-1) are excluded. Rejected predictions
-    (2) remain in the all-case denominator and in all-case Parkinson recall.
-    """
+
     if targets.shape != predictions.shape:
         raise ValueError("targets and predictions must have the same shape")
     if targets.ndim != 1 or predictions.ndim != 1:
@@ -120,7 +117,7 @@ def _passes_constraints(
     max_pd_to_control_rate: float,
     min_coverage: float,
 ) -> bool:
-    """Require observed PD cases, a bounded PD->Control rate, coverage and PD output."""
+
     if metrics is None:
         return False
     pd_rate = metrics.get("parkinson_to_control_rate")
@@ -148,7 +145,7 @@ def threshold_grid_search(
     drawing_ids: Iterable[str] | None = None,
     selection_unit: str = "images",
 ) -> tuple[list[dict], dict | None]:
-    """Evaluate all threshold pairs; constraints apply at image and participant levels."""
+
     if (
         distances.ndim != 2
         or distances.shape[1] != 2
@@ -267,7 +264,7 @@ def quantile_threshold_grid(
     *,
     grid_size: int = 21,
 ) -> tuple[list[float], list[float]]:
-    """Create deterministic candidate radii/gaps from validation distances only."""
+
     if grid_size < 2:
         raise ValueError("grid_size must be at least 2")
     if (

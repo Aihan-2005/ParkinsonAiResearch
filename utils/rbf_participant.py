@@ -1,20 +1,12 @@
-"""Participant-level aggregation specified in thesis methodology p. 59."""
+
 from __future__ import annotations
 
 from collections import defaultdict
 
 
 def aggregate_participant_votes(image_rows: list[dict]) -> list[dict]:
-    """Aggregate image decisions into one participant decision.
 
-    Thesis rule:
-      * Parkinson only when every image is Parkinson.
-      * Control when at least half of the images are Control.
-      * Unknown otherwise.
 
-    Clinical labels are copied as reference metadata only. They never affect
-    the predicted participant label.
-    """
     grouped: dict[str, list[dict]] = defaultdict(list)
     for row in image_rows:
         participant_id = str(row.get("participant_id", "")).strip()

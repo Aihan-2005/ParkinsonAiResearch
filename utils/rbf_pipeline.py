@@ -1,4 +1,4 @@
-"""Training/evaluation helpers for the thesis-oriented DeepRBF branch."""
+
 from __future__ import annotations
 
 import csv
