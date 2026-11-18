@@ -1,7 +1,10 @@
-"""Balanced four-group sampling and per-epoch augmented feature extraction."""
-from __future__ import annotations
+"""Balanced four-group sampling and per-epoch augmented feature extraction.
 
-from pathlib import Path
+The WideResNet is frozen. This module extracts features without building a
+backbone autograd graph, then returns ordinary (non-inference) tensors so the
+trainable DeepRBF head can save them for its own backward pass.
+"""
+from __future__ import annotations
 
 import torch
 from torch.utils.data import DataLoader, Subset
@@ -50,12 +53,14 @@ def balanced_four_group_indices(
     if target_count < 1:
         raise ValueError("Cannot oversample an empty four-group training set")
 
-    unknown = targets.cpu() == 2
+    expert = targets.cpu()
+    clinical = clinical_targets.cpu()
+    unknown = expert == 2
     masks = {
-        "known_control": targets.cpu() == 0,
-        "known_parkinson": targets.cpu() == 1,
-        "rejected_clinical_control": unknown & (clinical_targets.cpu() == 0),
-        "rejected_clinical_parkinson": unknown & (clinical_targets.cpu() == 1),
+        "known_control": expert == 0,
+        "known_parkinson": expert == 1,
+        "rejected_clinical_control": unknown & (clinical == 0),
+        "rejected_clinical_parkinson": unknown & (clinical == 1),
     }
     pieces: list[torch.Tensor] = []
     sampled_counts: dict[str, int] = {}
@@ -80,7 +85,7 @@ def balanced_four_group_indices(
     return combined[permutation], sampled_counts
 
 
-@torch.inference_mode()
+@torch.no_grad()
 def extract_augmented_epoch_features(
     backbone: torch.nn.Module,
     dataset,
@@ -89,7 +94,14 @@ def extract_augmented_epoch_features(
     device: torch.device,
     batch_size: int = 8,
 ) -> FeatureSet:
-    """Re-embed an oversampled, randomly augmented training view for one epoch."""
+    """Re-embed an oversampled, randomly augmented training view for one epoch.
+
+    IMPORTANT: use ``no_grad`` rather than ``inference_mode``. Tensors created
+    inside inference mode cannot be saved by autograd when the trainable RBF
+    head computes gradients with respect to its parameters. ``no_grad`` keeps
+    feature extraction efficient while returning ordinary tensors that can be
+    consumed by the head's backward pass on both CPU and CUDA.
+    """
     if batch_size < 1:
         raise ValueError("batch_size must be positive")
     indices = torch.as_tensor(indices, dtype=torch.long, device="cpu").flatten()
@@ -103,6 +115,7 @@ def extract_augmented_epoch_features(
         batch_size=batch_size,
         shuffle=False,
         num_workers=0,
+        pin_memory=(device.type == "cuda"),
     )
     feature_parts: list[torch.Tensor] = []
     target_parts: list[torch.Tensor] = []
@@ -112,7 +125,7 @@ def extract_augmented_epoch_features(
     backbone.eval()
 
     for batch in loader:
-        images = batch["image"].to(device)
+        images = batch["image"].to(device, non_blocking=(device.type == "cuda"))
         features = backbone.forward_features(images).detach().cpu()
         if features.shape != (len(batch["label"]), feature_dim):
             raise ValueError(
@@ -123,15 +136,23 @@ def extract_augmented_epoch_features(
         feature_parts.append(features)
         target_parts.append(batch["label"].cpu())
         for index, clinical_name in enumerate(batch["clinical_label"]):
-            clinical_values.append(_CLINICAL_TO_INDEX.get(str(clinical_name).strip().casefold(), -1))
+            clinical_values.append(
+                _CLINICAL_TO_INDEX.get(str(clinical_name).strip().casefold(), -1)
+            )
             rows.append({
                 key: str(batch[key][index])
-                for key in ("drawing_id", "participant_id", "image_name", "image_path", "clinical_label")
+                for key in (
+                    "drawing_id", "participant_id", "image_name", "image_path",
+                    "clinical_label",
+                )
             })
 
-    return FeatureSet(
+    result = FeatureSet(
         features=torch.cat(feature_parts),
         targets=torch.cat(target_parts),
         clinical_targets=torch.tensor(clinical_values, dtype=torch.long),
         rows=rows,
     )
+    if torch.is_inference(result.features):
+        raise RuntimeError("Feature extraction returned inference tensors; expected ordinary tensors")
+    return result
