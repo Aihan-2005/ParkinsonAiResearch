@@ -10,6 +10,7 @@ from pathlib import Path
 import zipfile
 
 from config import DATA, ROOT_DIR
+from scripts.prepare_colab_code import code_paths
 
 
 def main():
@@ -51,12 +52,8 @@ def main():
     }
     args.output.parent.mkdir(parents=True, exist_ok=True)
     with zipfile.ZipFile(args.output, "w", compression=zipfile.ZIP_DEFLATED) as archive:
-        code_paths = list(ROOT_DIR.glob("*.py"))
-        for folder in ("config", "data", "model", "utils"):
-            code_paths.extend((ROOT_DIR / folder).rglob("*.py"))
-        for path in sorted(code_paths):
+        for path in code_paths(ROOT_DIR):
             archive.write(path, path.relative_to(ROOT_DIR).as_posix())
-        archive.write(ROOT_DIR / "requirements.txt", "requirements.txt")
         for target, source in sorted(images.items()):
             archive.write(source, target)
         archive.writestr("datasets/annotations/fold_manifest.csv", manifest_bytes)

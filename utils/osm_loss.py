@@ -1,4 +1,4 @@
-
+"""One-Sided Margin loss for the OSM score head."""
 from __future__ import annotations
 
 import math
@@ -7,18 +7,19 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from config.experiments import OSM
+
 
 class OSMLoss(nn.Module):
-
-
+    """Penalize target scores outside [0, lambda_min] and other scores below lambda_max."""
 
     def __init__(
         self,
         *,
-        lambda_min: float = 1.0,
-        lambda_max: float = 2.0,
-        alpha: float = 1.0,
-        lambda_weight: float = 1.0,
+        lambda_min: float = OSM.lambda_min,
+        lambda_max: float = OSM.lambda_max,
+        alpha: float = OSM.alpha,
+        lambda_weight: float = OSM.lambda_weight,
         reduction: str = "mean",
     ) -> None:
         super().__init__()
@@ -49,7 +50,7 @@ class OSMLoss(nn.Module):
         self.reduction = reduction
 
     def components(self, scores: torch.Tensor, targets: torch.Tensor) -> dict[str, torch.Tensor]:
-
+        """Compute the three loss terms for each example from raw class scores."""
         if not isinstance(scores, torch.Tensor) or scores.ndim != 2:
             raise ValueError("scores must have shape [batch, classes]")
         if scores.shape[0] == 0 or scores.shape[1] < 2:
@@ -69,17 +70,13 @@ class OSMLoss(nn.Module):
         if ((targets < 0) | (targets >= scores.shape[1])).any():
             raise ValueError("target class index is out of range")
 
-        target_scores = scores.gather(1, targets.unsqueeze(1)).squeeze(1)
-
-
+        target_indices = targets.unsqueeze(1)
+        target_scores = scores.gather(1, target_indices).squeeze(1)
         target_upper = F.relu(target_scores - self.lambda_min)
-
-
         target_lower = self.alpha * F.relu(-target_scores)
 
-
         non_target_mask = torch.ones_like(scores, dtype=torch.bool)
-        non_target_mask.scatter_(1, targets.unsqueeze(1), False)
+        non_target_mask.scatter_(1, target_indices, False)
         non_target_hinges = F.relu(self.lambda_max - scores).masked_fill(
             ~non_target_mask, 0.0
         )

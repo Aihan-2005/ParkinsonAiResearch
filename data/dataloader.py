@@ -178,8 +178,8 @@ class SpiralDataset(Dataset):
 
         if not self.manifest_path.is_file():
             raise FileNotFoundError(
-                f"Fold manifest not found: {self.manifest_path}. Run audit_data.py, "
-                "finalize_labels.py and build_folds.py first."
+                f"Fold manifest not found: {self.manifest_path}. Run python -m data.audit_data, "
+                "python -m data.finalize_labels and python -m data.build_folds first."
             )
 
         with self.manifest_path.open("r", encoding="utf-8-sig", newline="") as stream:

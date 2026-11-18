@@ -10,7 +10,8 @@ import torch
 
 from config import CLASS_NAMES, DATA, ROOT_DIR, PreprocessingConfig
 from data.dataloader import make_loader, build_eval_transform, build_train_transform
-from utils.image_review import create_review_grid, source_sha256
+from utils.image_review import create_review_grid
+from utils.io import sha256_file
 from utils.io import write_json
 
 
@@ -19,7 +20,7 @@ def check_inputs(*, manifest: Path, root: Path, fold_id: int = 1,
                  seed: int = 42, output_dir: Path, selection_path: Path | None = None) -> dict:
     manifest = Path(manifest)
     root = Path(root)
-    manifest_hash = source_sha256(manifest)
+    manifest_hash = sha256_file(manifest)
     config = PreprocessingConfig(image_size=image_size)
     transforms = {"train": build_train_transform(config), "val": build_eval_transform(config)}
     summaries = {}
@@ -34,7 +35,7 @@ def check_inputs(*, manifest: Path, root: Path, fold_id: int = 1,
         dataset = loader.dataset
         for row in dataset.rows:
             path = Path(row["_resolved_image_path"])
-            actual = source_sha256(path)
+            actual = sha256_file(path)
             if not row.get("image_sha256") or row["image_sha256"] != actual:
                 raise ValueError(f"Missing or mismatched image SHA-256: {row['drawing_id']}")
             hashes_before[str(path)] = actual
@@ -75,9 +76,9 @@ def check_inputs(*, manifest: Path, root: Path, fold_id: int = 1,
         raise ValueError("Loader did not cover every eligible development drawing exactly once")
     grid = create_review_grid(rows, root=root, transform=transforms["val"],
                               output_dir=output_dir, selection_path=selection_path)
-    if any(source_sha256(Path(path)) != digest for path, digest in hashes_before.items()):
+    if any(sha256_file(Path(path)) != digest for path, digest in hashes_before.items()):
         raise RuntimeError("Raw image changed during the input check")
-    if source_sha256(manifest) != manifest_hash:
+    if sha256_file(manifest) != manifest_hash:
         raise RuntimeError("Manifest changed during the input check")
     report = {"status": "ok", "fold_id": fold_id, "manifest_sha256": manifest_hash,
               "transform": transforms["val"].metadata(), "seed": seed, "num_workers": num_workers,

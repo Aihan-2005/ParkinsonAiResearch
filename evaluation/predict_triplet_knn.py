@@ -1,5 +1,5 @@
 """Classify unlabeled spiral images with the CV07 triplet projection and KNN."""
-from predict_contrastive_knn import main as predict_metric, predict_images as predict_metric_images
+from evaluation.predict_contrastive_knn import main as predict_metric, predict_images as predict_metric_images
 
 
 def predict_images(backbone, projection, checkpoint, paths, device):

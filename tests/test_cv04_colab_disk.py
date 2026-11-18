@@ -223,7 +223,7 @@ def test_run_all_with_five_finished_folds_waits_without_touching_missing_fold_si
 def test_completed_notebook_schedule_selects_reloads_and_exports(
         representation_data, disk_helpers, monkeypatch):
     import eval_representation
-    import tune_contrastive_knn
+    from evaluation import tune_contrastive_knn
 
     data = representation_data
     run = data['root'] / 'complete_run'

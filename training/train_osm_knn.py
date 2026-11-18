@@ -1,57 +1,61 @@
-
+"""Train an OSM projection on frozen WideResNet features and evaluate KNN."""
 
 from __future__ import annotations
 
 import argparse
 from collections import Counter
+import json
 import math
+import shlex
+import subprocess
+import sys
 from pathlib import Path
 
 import torch
 
 from config import CLASS_NAMES, DATA, ROOT_DIR
-from model.osm import OSMEmbeddingModel
+from config.experiments import OSM
+from utils.baseline_checkpoints import discover_baselines
 from utils.io import sha256_file, write_json
 from utils.loops import select_device
+from utils.osm import OSMEmbeddingModel
 from utils.osm_loss import OSMLoss
 from utils.osm_pipeline import (
     OSM_FIDELITY_NOTE,
     OSM_FORMAT_VERSION,
-    atomic_checkpoint,
     config_digest,
     predict_osm_stage,
     write_osm_predictions,
 )
-from utils.representation_pipeline import extract_features, load_baseline
+from utils.osm_reporting import aggregate_osm_oof
+from utils.representation_pipeline import atomic_checkpoint, extract_features, load_baseline
 from utils.reproducibility import seed_everything
 
 
-def parse_args(argv=None) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--baseline-checkpoint", type=Path, required=True)
-    parser.add_argument("--fold-id", type=int, choices=range(1, 26), required=True)
+def _add_training_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--manifest", type=Path, default=DATA.fold_manifest_path)
     parser.add_argument("--root", type=Path, default=ROOT_DIR)
-    parser.add_argument("--output-dir", type=Path)
-    parser.add_argument("--epochs", type=int, default=30)
-    parser.add_argument("--embedding-dim", type=int, default=64)
-    parser.add_argument("--normalize", action=argparse.BooleanOptionalAction, default=False)
-    parser.add_argument("--lambda-min", dest="lambda_min", type=float, default=1.0)
-    parser.add_argument("--lambda-max", dest="lambda_max", type=float, default=2.0)
-    parser.add_argument("--alpha", type=float, default=1.0)
-    parser.add_argument("--lambda-weight", dest="lambda_weight", type=float, default=1.0)
-    parser.add_argument("--lr", type=float, default=1e-3)
-    parser.add_argument("--weight-decay", type=float, default=0.0)
-    parser.add_argument("--seed", type=int, default=42)
-    parser.add_argument("--device", default="auto")
-    parser.add_argument("--feature-batch-size", type=int, default=8)
-    parser.add_argument("--distance", choices=("l1", "l2"), default="l2")
-    parser.add_argument("--knn-k", type=int, default=3)
-    parser.add_argument("--knn-weighting", choices=("uniform", "distance"), default="uniform")
+    parser.add_argument("--epochs", type=int, default=OSM.epochs,
+                        help="Total epoch budget, including completed epochs on resume.")
+    parser.add_argument("--embedding-dim", type=int, default=OSM.embedding_dim)
+    parser.add_argument("--normalize", action=argparse.BooleanOptionalAction, default=OSM.normalize)
+    parser.add_argument("--lambda-min", dest="lambda_min", type=float, default=OSM.lambda_min)
+    parser.add_argument("--lambda-max", dest="lambda_max", type=float, default=OSM.lambda_max)
+    parser.add_argument("--alpha", type=float, default=OSM.alpha)
+    parser.add_argument("--lambda-weight", dest="lambda_weight", type=float, default=OSM.lambda_weight)
+    parser.add_argument("--lr", type=float, default=OSM.lr)
+    parser.add_argument("--weight-decay", type=float, default=OSM.weight_decay)
+    parser.add_argument("--seed", type=int, default=OSM.seed)
+    parser.add_argument("--device", default=OSM.device)
+    parser.add_argument("--feature-batch-size", type=int, default=OSM.feature_batch_size)
+    parser.add_argument("--distance", choices=("l1", "l2"), default=OSM.distance)
+    parser.add_argument("--knn-k", type=int, default=OSM.knn_k)
+    parser.add_argument("--knn-weighting", choices=("uniform", "distance"), default=OSM.knn_weighting)
     parser.add_argument("--allow-non-focal-baseline", action="store_true")
     parser.add_argument("--resume", action="store_true")
-    args = parser.parse_args(argv)
 
+
+def _validate_training_options(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
     if min(args.epochs, args.embedding_dim, args.feature_batch_size, args.knn_k) < 1:
         parser.error("epochs, embedding dimension, feature batch size and k must be positive")
     if not 0 <= args.seed < 2**32:
@@ -67,6 +71,19 @@ def parse_args(argv=None) -> argparse.Namespace:
         parser.error("Require 0 <= lambda-min < lambda-max")
     if args.alpha <= 0 or args.lambda_weight <= 0:
         parser.error("alpha and lambda-weight must be positive")
+
+
+def parse_args(argv=None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        description=__doc__,
+        epilog="Use the folds subcommand for multiple development folds.",
+    )
+    parser.add_argument("--baseline-checkpoint", type=Path, required=True)
+    parser.add_argument("--fold-id", type=int, choices=range(1, 26), required=True)
+    parser.add_argument("--output-dir", type=Path)
+    _add_training_options(parser)
+    args = parser.parse_args(argv)
+    _validate_training_options(parser, args)
     return args
 
 
@@ -86,7 +103,7 @@ def _restore_rng(payload: dict) -> None:
         torch.cuda.set_rng_state_all(cuda_state)
 
 
-def main(argv=None) -> None:
+def _train_fold(argv: list[str]) -> None:
     args = parse_args(argv)
     seed_everything(args.seed)
     device = select_device(args.device)
@@ -327,6 +344,154 @@ def main(argv=None) -> None:
             f"Parkinson F1={pd['f1']:.4f}"
         )
     print("Held-out test data was not loaded or evaluated.")
+
+
+def _number_slug(value: float) -> str:
+    return format(float(value), ".6g").replace("-", "m").replace(".", "p")
+
+
+def experiment_name(args: argparse.Namespace) -> str:
+    norm = "norm" if args.normalize else "raw"
+    return (
+        f"osm_dim{args.embedding_dim}_{norm}_"
+        f"lmin{_number_slug(args.lambda_min)}_"
+        f"lmax{_number_slug(args.lambda_max)}_"
+        f"alpha{_number_slug(args.alpha)}_"
+        f"lambda{_number_slug(args.lambda_weight)}_"
+        f"lr{_number_slug(args.lr)}_wd{_number_slug(args.weight_decay)}_"
+        f"{args.distance}_k{args.knn_k}_{args.knn_weighting}_"
+        f"bs{args.feature_batch_size}_seed{args.seed}_"
+        f"{'nonfocal' if args.allow_non_focal_baseline else 'focal'}"
+    )
+
+
+def _run_folds(argv: list[str]) -> Path:
+    parser = argparse.ArgumentParser(
+        description="Train OSM and KNN across development folds.",
+        prog="python -m training.train_osm_knn folds",
+    )
+    _add_training_options(parser)
+    parser.add_argument("--baseline-dir", type=Path, required=True)
+    parser.add_argument("--baseline-glob", default="*.pt")
+    parser.add_argument("--output-root", type=Path, default=ROOT_DIR / "outputs" / "osm_knn")
+    parser.add_argument("--fold-start", type=int, default=1)
+    parser.add_argument("--fold-end", type=int, default=25)
+    parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument("--skip-oof", action="store_true",
+                        help="Do not aggregate OOF after this invocation.")
+    args = parser.parse_args(argv)
+
+    if not 1 <= args.fold_start <= args.fold_end <= 25:
+        parser.error("Fold range must be within development folds 1..25")
+    if not args.baseline_dir.is_dir() or not args.manifest.is_file() or not args.root.is_dir():
+        parser.error("Baseline directory, manifest and dataset root must exist")
+    _validate_training_options(parser, args)
+
+    # Validate all requested baselines before any fold starts; never guess among duplicates.
+    baselines = discover_baselines(args)
+    run_dir = Path(args.output_root) / experiment_name(args)
+    plan_rows = []
+    for fold_id, baseline in baselines.items():
+        output = run_dir / f"fold{fold_id:02d}"
+        command = [
+            sys.executable, "-u", "-m", "training.train_osm_knn",
+            "--baseline-checkpoint", str(baseline),
+            "--manifest", str(args.manifest), "--root", str(args.root),
+            "--fold-id", str(fold_id), "--output-dir", str(output),
+            "--epochs", str(args.epochs), "--embedding-dim", str(args.embedding_dim),
+            "--lambda-min", str(args.lambda_min), "--lambda-max", str(args.lambda_max),
+            "--alpha", str(args.alpha), "--lambda-weight", str(args.lambda_weight),
+            "--lr", str(args.lr), "--weight-decay", str(args.weight_decay),
+            "--seed", str(args.seed), "--device", args.device,
+            "--feature-batch-size", str(args.feature_batch_size),
+            "--distance", args.distance, "--knn-k", str(args.knn_k),
+            "--knn-weighting", args.knn_weighting,
+            "--normalize" if args.normalize else "--no-normalize",
+        ]
+        if args.allow_non_focal_baseline:
+            command.append("--allow-non-focal-baseline")
+        if args.resume and (output / "last.pt").is_file():
+            command.append("--resume")
+        plan_rows.append({
+            "fold_id": fold_id,
+            "baseline_checkpoint": str(baseline.resolve()),
+            "baseline_sha256": sha256_file(baseline),
+            "output_dir": str(output.resolve()),
+            "command": command,
+        })
+
+    print(f"Experiment: {run_dir}")
+    manifest_hash = sha256_file(args.manifest)
+    print(f"Manifest SHA-256: {manifest_hash}")
+    print(f"Validated baseline folds: {list(baselines)}")
+    for item in plan_rows:
+        print(f"OSM + KNN | fold {item['fold_id']:02d} | {shlex.join(item['command'])}")
+
+    if args.dry_run:
+        print("Dry run only; no checkpoints were created or changed.")
+        return run_dir
+
+    run_dir.mkdir(parents=True, exist_ok=True)
+    plan_path = run_dir / "run_plan.json"
+    old = {}
+    if plan_path.is_file():
+        try:
+            old_payload = json.loads(plan_path.read_text(encoding="utf-8"))
+            if old_payload.get("manifest_sha256") != manifest_hash:
+                raise ValueError("Existing run plan belongs to a different manifest")
+            old = {int(row["fold_id"]): row for row in old_payload.get("runs", [])}
+        except (KeyError, TypeError, ValueError):
+            raise ValueError(f"Existing run plan is invalid or belongs to another manifest: {plan_path}")
+    old.update({int(row["fold_id"]): row for row in plan_rows})
+    write_json(plan_path, {
+        "method": "OSM_embedding_plus_KNN",
+        "manifest_sha256": manifest_hash,
+        "requested_folds_this_invocation": list(baselines),
+        "training_config": {
+            "epochs_total_budget": args.epochs,
+            "embedding_dim": args.embedding_dim,
+            "normalize": args.normalize,
+            "lambda_min": args.lambda_min,
+            "lambda_max": args.lambda_max,
+            "alpha": args.alpha,
+            "lambda_weight": args.lambda_weight,
+            "lr": args.lr,
+            "weight_decay": args.weight_decay,
+            "seed": args.seed,
+            "distance": args.distance,
+            "knn_k": args.knn_k,
+            "knn_weighting": args.knn_weighting,
+        },
+        "test_partition_loaded_or_evaluated": False,
+        "runs": [old[key] for key in sorted(old)],
+    })
+
+    for item in plan_rows:
+        print(f"\nStarting OSM fold {item['fold_id']:02d}", flush=True)
+        result = subprocess.run(item["command"], cwd=ROOT_DIR, check=False)
+        if result.returncode:
+            raise SystemExit(
+                f"OSM fold {item['fold_id']:02d} failed (exit={result.returncode}). "
+                "Fix the reported issue, then rerun with --resume."
+            )
+
+    if not args.skip_oof:
+        report = aggregate_osm_oof(
+            run_dir, manifest=args.manifest, root=args.root,
+            fold_start=args.fold_start, fold_end=args.fold_end,
+        )
+        print(f"Pooled OOF images: {report['oof_validation_images']}")
+        print(f"Complete 25-fold schedule: {report['complete_development_schedule']}")
+    print(f"OSM run directory: {run_dir}")
+    return run_dir
+
+
+def main(argv: list[str] | None = None) -> Path | None:
+    options = sys.argv[1:] if argv is None else argv
+    if options[:1] == ["folds"]:
+        return _run_folds(options[1:])
+    _train_fold(options)
+    return None
 
 
 if __name__ == "__main__":

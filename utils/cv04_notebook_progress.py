@@ -1,4 +1,4 @@
-"""Live fold, stage-epoch and batch progress for the compact CV04 notebook."""
+"""Live fold, stage-epoch and batch progress for compact metric training."""
 from dataclasses import dataclass
 import html
 import time
@@ -49,7 +49,7 @@ class CV04ProgressState(ProgressState):
                     'style="width:100%;height:18px;accent-color:#2563eb"></progress>')
         loss = f" · loss {self.loss:.5f}" if self.loss is not None else ""
         return ('<div style="max-width:760px;padding:16px;border:1px solid #888;border-radius:10px">'
-                f'<b>CV04 · fold {self.fold} · {html.escape(self.stage)}</b>'
+                f'<b>{html.escape(self.title)} · fold {self.fold} · {html.escape(self.stage)}</b>'
                 f'<div>{html.escape(self.phase)}{loss}</div>'
                 + bar("Folds finished", self.completed_folds, self.fold_end - self.fold_start + 1)
                 + bar(f"{self.stage} epochs", self.completed_epochs, self.epochs)
@@ -57,7 +57,8 @@ class CV04ProgressState(ProgressState):
                 + f'<div style="margin-top:10px">Elapsed {self.duration(time.monotonic() - self.started)}</div></div>')
 
 
-def run_cv04_with_progress(command, *, fold_start, fold_end, baseline_epochs, log_path=None):
-    state = CV04ProgressState("CV04", fold_start, fold_end, baseline_epochs)
-    run_with_progress(command, title="CV04", fold_start=fold_start, fold_end=fold_end,
+def run_cv04_with_progress(command, *, fold_start, fold_end, baseline_epochs, log_path=None,
+                           title="CV04"):
+    state = CV04ProgressState(title, fold_start, fold_end, baseline_epochs)
+    run_with_progress(command, title=title, fold_start=fold_start, fold_end=fold_end,
                       epochs=baseline_epochs, progress_state=state, log_path=log_path)

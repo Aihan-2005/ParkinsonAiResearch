@@ -2,7 +2,24 @@
 
 Only the Triplet + KNN comparison from roadmap CV07 is implemented here.
 OSM and GMML are outside this implementation. No new dependency is required.
-Use `notebooks/03_triplet_knn.ipynb` locally or in Colab.
+Use [Triplet_KNN_Mac.ipynb](../notebooks/Triplet_KNN_Mac.ipynb) on a Mac or
+[Triplet_KNN_Epoch15_Colab_Drive.ipynb](../notebooks/Triplet_KNN_Epoch15_Colab_Drive.ipynb)
+in Colab with the saved epoch-15 focal checkpoints.
+
+## Local training on a Mac
+
+The Mac notebook defaults to 25 development folds, batch size 4, and automatic
+Apple MPS/CPU selection. It checks the dataset, available disk space, and
+source checkpoint coverage before training. Its `EXISTING_BASELINES` setting
+points to local copies of the compact epoch-15 focal weights from Drive. Set
+`EXISTING_BASELINES` to `None` and choose a new run directory for fresh focal
+backbone training.
+
+The local run uses the same verified compact saver as CV04. A completed
+backbone takes about 268 MB at full precision, or 6.7 GB for 25 folds. The
+active fold also needs temporary space for its rolling optimizer checkpoint.
+Rerun the training cell to resume. Keep each compact backbone alongside its
+triplet checkpoint and use a new output directory for a changed training recipe.
 
 ## Thesis method and exact objective
 
@@ -67,7 +84,7 @@ roundoff can differ; GPU/MPS execution has not been verified by the CPU tests.
 Run from the repository root after completing the matching focal baseline:
 
 ```bash
-python train_triplet_knn.py \
+python -m training.metric_knn triplet \
   --baseline-checkpoint /path/to/fold01_focal_last.pt --fold-id 1 \
   --output-dir outputs/cv07/triplet_all_margin1/fold01
 ```
@@ -81,11 +98,11 @@ The source checkpoint must match the fold, manifest, class mapping and preproces
 ## All folds, margin experiments and KNN selection
 
 ```bash
-python train_triplet_knn_all_folds.py \
+python -m training.metric_knn triplet folds \
   --baseline-dir outputs/baselines/focal/checkpoints \
   --margins 0.5 1 2 --output-root outputs/cv07/triplet_v1 --resume
 
-python tune_triplet_knn.py --runs-dir outputs/cv07/triplet_v1 \
+python -m evaluation.tune_triplet_knn --runs-dir outputs/cv07/triplet_v1 \
   --k-values 1 3 5 7 --distances l2 --weightings uniform distance \
   --output-dir outputs/cv07/triplet_v1_selection
 ```
@@ -120,7 +137,7 @@ python eval_representation.py \
   --checkpoint outputs/cv07/triplet_v1_selection/fold01/selected.pt \
   --output-dir outputs/cv07/reloaded_fold01
 
-python predict_triplet_knn.py \
+python -m evaluation.predict_triplet_knn \
   --checkpoint outputs/cv07/triplet_v1_selection/fold01/selected.pt \
   --images /path/to/new_spiral.png --output-dir outputs/cv07/new_predictions
 ```
@@ -135,12 +152,18 @@ needs a separately defined weighting protocol.
 
 ## Colab and verification
 
-Copy `outputs/colab_upload/parkinson_training_code_v4_cv07.zip` to
-`My Drive/ParkinsonResearch/`, then open `notebooks/03_triplet_knn.ipynb`.
-The notebook checks the code archive checksum and uses the existing shared dataset
-and focal-baseline Drive paths. It defaults to a one-fold pilot. Existing notebooks
-and code archives retain their pinned versions. After code changes, regenerate the
-v4 archive and update the new notebook's checksum together.
+Open the epoch-15 notebook locally in VS Code and choose **Select Kernel →
+Colab → New Colab Server**. A CPU runtime also works when GPU quota is unavailable.
+The first cell mounts Drive
+on the remote server. The notebook uses the shared dataset, the v7 code archive and
+the 25 compact checkpoints in `ParkinsonResearch/runs/wideresnet_focal_gamma2_epoch15_v2`
+on mounted Drive. It trains the triplet projections and saves `projections/foldXX/last.pt`
+after every epoch in `My Drive/ParkinsonResearch_Results/CV07_Triplet_KNN_Epoch15_v1`.
+Run the cells again after a disconnect to resume. The final cell pools development
+predictions with the configured KNN settings and saves its reports alongside the checkpoints.
+
+The [earlier CV07 notebook](../notebooks/03_triplet_knn.ipynb) uses the v4 code archive
+and the original focal-baseline path for a one-fold pilot and margin experiments.
 
 ```bash
 python -m pytest -q tests/test_cv07.py tests/test_cv04.py \

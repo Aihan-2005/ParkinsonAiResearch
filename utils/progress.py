@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import json
-from tqdm import tqdm
 
 PREFIX = "@@TRAIN_PROGRESS@@"
 
@@ -17,9 +16,12 @@ class TrainingProgress:
         self.fold, self.epochs, self.epoch = fold, epochs, start_epoch
         self.json_output, self.enabled = json_output, enabled
         self.batches = None
-        self.epochs_bar = (tqdm(total=epochs, initial=start_epoch - 1,
-                                desc=f"Fold {fold}/25 epochs", unit="epoch", position=0)
-                           if enabled and not json_output else None)
+        self.epochs_bar = None
+        if enabled and not json_output:
+            from tqdm import tqdm
+
+            self.epochs_bar = tqdm(total=epochs, initial=start_epoch - 1,
+                                   desc=f"Fold {fold}/25 epochs", unit="epoch", position=0)
 
     def event(self, event: str, **values) -> None:
         if self.enabled and self.json_output:
@@ -34,6 +36,8 @@ class TrainingProgress:
         self.event("batch", phase=phase, completed=completed, total=total, loss=loss)
         if self.epochs_bar is not None:
             if completed == 1:
+                from tqdm import tqdm
+
                 if self.batches is not None:
                     self.batches.close()
                 self.batches = tqdm(total=total, desc=f"{phase} epoch {self.epoch}",

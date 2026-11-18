@@ -3,7 +3,7 @@ import hashlib
 import json
 from pathlib import Path
 
-import aggregate_validation
+from evaluation import aggregate_validation
 import pytest
 
 

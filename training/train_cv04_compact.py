@@ -1,4 +1,4 @@
-"""Train focal -> contrastive -> KNN one fold at a time, retaining one active optimizer."""
+"""Train focal -> metric projection -> KNN, retaining one active backbone optimizer."""
 from __future__ import annotations
 
 import argparse
@@ -37,14 +37,19 @@ def compact_completed_baseline(source: Path, destination: Path, *, epochs: int,
     compact = {key: cp[key] for key in COMPACT_KEYS if key in cp}
     compact.update(checkpoint_kind="completed_weights", optimizer_removed=True,
                    epochs_requested=epochs, source_checkpoint_sha256=sha256_file(source))
-    atomic_checkpoint(destination, compact)
-    restored = torch.load(destination, map_location="cpu", weights_only=True)
-    original_weights, saved_weights = cp["model_state_dict"], restored["model_state_dict"]
-    if original_weights.keys() != saved_weights.keys() or any(
-        a.dtype != saved_weights[key].dtype or not torch.equal(a, saved_weights[key])
-        for key, a in original_weights.items()
-    ):
-        raise RuntimeError("Compact weights failed exact verification; original checkpoint preserved")
+    verifying = destination.with_name(f".{destination.stem}.verifying.pt")
+    try:
+        atomic_checkpoint(verifying, compact)
+        restored = torch.load(verifying, map_location="cpu", weights_only=True)
+        original_weights, saved_weights = cp["model_state_dict"], restored["model_state_dict"]
+        if original_weights.keys() != saved_weights.keys() or any(
+            a.dtype != saved_weights[key].dtype or not torch.equal(a, saved_weights[key])
+            for key, a in original_weights.items()
+        ):
+            raise RuntimeError("Compact weights failed exact verification; original checkpoint preserved")
+        verifying.replace(destination)
+    finally:
+        verifying.unlink(missing_ok=True)
 
 
 def storage_estimate(output: Path, folds: list[int], *, free_gb: float) -> dict:
@@ -60,11 +65,69 @@ def storage_estimate(output: Path, folds: list[int], *, free_gb: float) -> dict:
 
 
 def run(command: list[str]) -> None:
-    subprocess.run([sys.executable, "-u", *command], cwd=ROOT_DIR, check=True)
+    subprocess.run([sys.executable, "-u", "-m", *command], cwd=ROOT_DIR, check=True)
+
+
+def _training_recipe(args: argparse.Namespace, manifest_hash: str) -> dict:
+    triplet = args.experiment == "CV07"
+    baseline = {
+        "loss": "focal",
+        "gamma": 2.0,
+        "alpha": "uniform",
+        "image_size": 224,
+        "pretrained": True,
+        "freeze_policy": "early",
+        "augmentation": "standard",
+        "sampling": "class_balanced",
+        "head_lr": 1e-3,
+        "backbone_lr": 1e-5,
+        "weight_decay": 1e-4,
+        "checkpoint_every": args.checkpoint_every,
+    }
+    projection = {"dim": 64, "lr": 1e-3, "weight_decay": 0}
+    recipe = {
+        "format": "cv07_compact_v1" if triplet else "cv04_compact_v1",
+        "manifest_sha256": manifest_hash,
+        "baseline_epochs": args.baseline_epochs,
+        "projection_epochs": args.projection_epochs,
+        "batch_size": args.batch_size,
+        "seed": args.seed,
+        "baseline": baseline,
+        "projection": projection,
+    }
+    if triplet:
+        projection.update(
+            loss="triplet_squared_l2",
+            normalize=False,
+            margin=args.margin,
+            triplet_mining="all",
+            positive_policy="all",
+            k=args.knn_k,
+        )
+    else:
+        projection.update(normalize=True, margin=1.0, pair_policy="all", k=3)
+        recipe.update(temperature=args.temperature, contrastive_loss=args.contrastive_loss)
+    return recipe
+
+
+def _validate_run_directory(output: Path, recipe_path: Path, recipe: dict) -> None:
+    if recipe_path.exists():
+        saved_recipe = json.loads(recipe_path.read_text())
+        # The checkpoint interval controls disk writes and can change on resume.
+        saved_baseline = {**saved_recipe.get("baseline", {})}
+        current_baseline = {**recipe["baseline"]}
+        saved_baseline.pop("checkpoint_every", None)
+        current_baseline.pop("checkpoint_every", None)
+        if ({**saved_recipe, "baseline": saved_baseline}
+                != {**recipe, "baseline": current_baseline}):
+            raise ValueError("Recipe changed. Choose a new output directory; saved runs are preserved")
+    elif output.exists() and any(output.iterdir()):
+        raise ValueError("Output directory is nonempty and has no matching compact recipe")
 
 
 def main(argv=None) -> None:
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--experiment", choices=("CV04", "CV07"), default="CV04")
     parser.add_argument("--manifest", type=Path, default=DATA.fold_manifest_path)
     parser.add_argument("--root", type=Path, default=ROOT_DIR)
     parser.add_argument("--output-dir", type=Path, required=True)
@@ -77,6 +140,8 @@ def main(argv=None) -> None:
                         help="Save focal progress every N epochs and at the final epoch. Does not change training.")
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--temperature", type=float, default=0.1)
+    parser.add_argument("--margin", type=float, default=1.0, help="CV07 triplet margin")
+    parser.add_argument("--knn-k", type=int, default=3, help="CV07 nearest-neighbor count")
     parser.add_argument("--contrastive-loss", choices=("supcon", "thesis_pairwise"), default="supcon")
     parser.add_argument("--free-gb", type=float, default=14)
     parser.add_argument("--device", default="auto")
@@ -85,38 +150,19 @@ def main(argv=None) -> None:
     args = parser.parse_args(argv)
     if not 1 <= args.fold_start <= args.fold_end <= 25:
         parser.error("Choose development folds within 1..25")
-    if min(args.baseline_epochs, args.projection_epochs, args.batch_size, args.checkpoint_every) < 1:
-        parser.error("Epochs and batch size must be positive")
+    if min(args.baseline_epochs, args.projection_epochs, args.batch_size, args.checkpoint_every, args.knn_k) < 1:
+        parser.error("Epochs, batch size, checkpoint interval and k must be positive")
     if not 0 <= args.seed < 2 ** 32 or any(
-        not math.isfinite(x) or x <= 0 for x in (args.temperature, args.free_gb)
+        not math.isfinite(x) or x <= 0 for x in (args.temperature, args.margin, args.free_gb)
     ):
-        parser.error("Seed, temperature or free space is invalid")
+        parser.error("Seed, temperature, margin or free space is invalid")
+    triplet = args.experiment == "CV07"
     manifest_hash = sha256_file(args.manifest)
     output = args.output_dir.resolve()
     folds = list(range(args.fold_start, args.fold_end + 1))
-    recipe = {"format": "cv04_compact_v1", "manifest_sha256": manifest_hash,
-              "baseline_epochs": args.baseline_epochs, "projection_epochs": args.projection_epochs,
-              "batch_size": args.batch_size, "seed": args.seed, "temperature": args.temperature,
-              "contrastive_loss": args.contrastive_loss,
-              "baseline": {"loss": "focal", "gamma": 2.0, "alpha": "uniform", "image_size": 224,
-                           "pretrained": True, "freeze_policy": "early", "augmentation": "standard",
-                           "sampling": "class_balanced", "head_lr": 1e-3, "backbone_lr": 1e-5,
-                           "weight_decay": 1e-4, "checkpoint_every": args.checkpoint_every},
-              "projection": {"dim": 64, "normalize": True, "lr": 1e-3, "weight_decay": 0,
-                             "margin": 1.0, "pair_policy": "all", "k": 3}}
+    recipe = _training_recipe(args, manifest_hash)
     recipe_path = output / "recipe.json"
-    if recipe_path.exists():
-        saved_recipe = json.loads(recipe_path.read_text())
-        # Save frequency is storage policy, not a learning setting. Old runs saved
-        # every epoch; they can switch to fewer writes without restarting weights.
-        def learning_recipe(value):
-            value = json.loads(json.dumps(value))
-            value.get("baseline", {}).pop("checkpoint_every", None)
-            return value
-        if learning_recipe(saved_recipe) != learning_recipe(recipe):
-            raise ValueError("Recipe changed. Choose a new output directory; saved runs are preserved")
-    elif output.exists() and any(output.iterdir()):
-        raise ValueError("Output directory is nonempty and has no matching compact recipe")
+    _validate_run_directory(output, recipe_path, recipe)
     budget = storage_estimate(output, folds, free_gb=args.free_gb)
     print(json.dumps(budget, indent=2), flush=True)
     if args.dry_run:
@@ -125,9 +171,38 @@ def main(argv=None) -> None:
     write_json(recipe_path, recipe)
     write_json(output / "storage_budget.json", budget)
     common = ["--manifest", str(args.manifest.resolve()), "--root", str(args.root.resolve()),
-              "--device", args.device, "--seed", str(args.seed)]
+              "--device", args.device, "--seed", str(recipe["seed"])]
     if args.progress_json:
         common.append("--progress-json")
+
+    baseline = recipe["baseline"]
+    baseline_options = [
+        "--loss", baseline["loss"], "--focal-gamma", str(baseline["gamma"]),
+        "--focal-alpha-mode", baseline["alpha"],
+        "--pretrained" if baseline["pretrained"] else "--no-pretrained",
+        "--freeze-policy", baseline["freeze_policy"], "--label-source", "consensus",
+        "--image-size", str(baseline["image_size"]), "--epochs", str(recipe["baseline_epochs"]),
+        "--batch-size", str(recipe["batch_size"]), "--num-workers", "0",
+        "--lr", str(baseline["head_lr"]), "--backbone-lr", str(baseline["backbone_lr"]),
+        "--weight-decay", str(baseline["weight_decay"]), "--augmentation", baseline["augmentation"],
+        "--sampling", baseline["sampling"], "--checkpoint-every", str(baseline["checkpoint_every"]),
+        "--resume",
+    ]
+    projection = recipe["projection"]
+    projection_options = [
+        "--epochs", str(recipe["projection_epochs"]), "--embedding-dim", str(projection["dim"]),
+        "--lr", str(projection["lr"]), "--weight-decay", str(projection["weight_decay"]),
+        "--feature-batch-size", str(recipe["batch_size"]), "--margin", str(projection["margin"]),
+        "--normalize" if projection["normalize"] else "--no-normalize",
+        "--knn-k", str(projection["k"]),
+    ]
+    if triplet:
+        projection_options.extend(["--triplet-mining", projection["triplet_mining"],
+                                   "--positive-policy", projection["positive_policy"]])
+    else:
+        projection_options.extend(["--contrastive-loss", recipe["contrastive_loss"],
+                                   "--temperature", str(recipe["temperature"]),
+                                   "--pair-policy", projection["pair_policy"]])
 
     def progress(event, **values):
         if args.progress_json:
@@ -136,19 +211,13 @@ def main(argv=None) -> None:
     for fold in folds:
         progress("cv04_fold_start", fold=fold)
         progress("cv04_stage", stage="Focal WideResNet", epochs=args.baseline_epochs)
-        print(f"\nCV04 | fold {fold:02d}/{args.fold_end:02d}", flush=True)
+        print(f"\n{args.experiment} | fold {fold:02d}/{args.fold_end:02d}", flush=True)
         compact = output / "baselines" / f"fold{fold:02d}.pt"
         # A fold-specific work directory also retains its small history and prediction reports.
         work = output / "work" / f"fold{fold:02d}"
         checkpoints = work / "checkpoints"
         if not compact.is_file():
-            run(["train.py", *common, "--fold-id", str(fold), "--loss", "focal",
-                 "--focal-gamma", "2", "--focal-alpha-mode", "uniform", "--pretrained",
-                 "--freeze-policy", "early", "--label-source", "consensus", "--image-size", "224",
-                 "--epochs", str(args.baseline_epochs), "--batch-size", str(args.batch_size),
-                 "--num-workers", "0", "--lr", "0.001", "--backbone-lr", "0.00001",
-                 "--weight-decay", "0.0001", "--augmentation", "standard",
-                 "--sampling", "class_balanced", "--checkpoint-every", str(args.checkpoint_every), "--resume",
+            run(["training.baseline", *common, "--fold-id", str(fold), *baseline_options,
                  "--checkpoint-dir", str(checkpoints)])
             sources = list(checkpoints.glob("*_last.pt"))
             if len(sources) != 1:
@@ -171,15 +240,14 @@ def main(argv=None) -> None:
         for temporary in checkpoints.glob("*.pt.tmp"):
             temporary.unlink()
         gc.collect()
-        progress("cv04_stage", stage="Contrastive projection", epochs=args.projection_epochs)
+        progress("cv04_stage", stage="Triplet projection" if triplet else "Contrastive projection",
+                 epochs=args.projection_epochs)
         progress("cv04_phase", phase="Loading backbone and extracting frozen features")
         stage_dir = output / "projections" / "fixed_recipe" / f"fold{fold:02d}"
-        command = ["train_contrastive_knn.py", *common, "--baseline-checkpoint", str(compact),
+        command = ["training.metric_knn", "triplet" if triplet else "contrastive",
+                   *common, "--baseline-checkpoint", str(compact),
                    "--fold-id", str(fold), "--output-dir", str(stage_dir),
-                   "--epochs", str(args.projection_epochs), "--embedding-dim", "64",
-                   "--contrastive-loss", args.contrastive_loss, "--temperature", str(args.temperature),
-                   "--margin", "1", "--normalize", "--pair-policy", "all", "--lr", "0.001",
-                   "--weight-decay", "0", "--feature-batch-size", str(args.batch_size), "--knn-k", "3"]
+                   *projection_options]
         if (stage_dir / "last.pt").is_file():
             command.append("--resume")
         run(command)
@@ -187,7 +255,7 @@ def main(argv=None) -> None:
         progress("cv04_fold_end", fold=fold)
         size = sum(p.stat().st_size for p in output.rglob("*") if p.is_file())
         print(f"Fold finished. Run uses {size / 1e9:.3f} GB; completed backbone has no optimizer.", flush=True)
-    print("All requested CV04 folds finished. Run development selection next.", flush=True)
+    print(f"All requested {args.experiment} folds finished. Run development selection next.", flush=True)
     progress("cv04_complete")
 
 

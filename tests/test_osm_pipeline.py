@@ -10,9 +10,8 @@ import pytest
 import torch
 from torch import nn
 
-import eval_osm_knn
-import train_osm_knn
-import train_osm_knn_all_folds
+from evaluation import eval_osm_knn
+from training import train_osm_knn
 from config import CLASS_NAMES, PreprocessingConfig
 import utils.representation_pipeline as representation_pipeline
 from utils.io import sha256_file
@@ -187,7 +186,7 @@ def test_osm_reload_rejects_modified_training_bank(osm_data):
 
 def test_osm_fold_runner_dry_run_validates_baseline_before_launch(osm_data, capsys):
     data = osm_data
-    run_dir = train_osm_knn_all_folds.main([
+    run_dir = train_osm_knn.main(["folds",
         "--baseline-dir", str(data["root"]),
         "--baseline-glob", "baseline.pt",
         "--manifest", str(data["manifest"]),

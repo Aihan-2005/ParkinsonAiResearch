@@ -60,7 +60,7 @@
 اسکریپت:
 
 ``` bash
-python audit_data.py \
+python -m data.audit_data \
   --control-zip /path/to/control.zip \
   --parkinson-zip /path/to/parkinson.zip
 ```
@@ -84,7 +84,7 @@ python audit_data.py \
 ورودی‌ها: - CSV کامل Control - CSV کامل Parkinson
 
 ``` bash
-python finalize_labels.py \
+python -m data.finalize_labels \
   --control-csv /path/to/complete_control.csv \
   --parkinson-csv /path/to/complete_parkinson.csv
 ```
@@ -123,7 +123,7 @@ Label، فقط یک رأی محسوب می‌شود و سوابق تکرار ح�
 `folding_TLO.xlsx`
 
 ``` bash
-python build_folds.py \
+python -m data.build_folds \
   --workbook /path/to/folding_TLO.xlsx
 ```
 
@@ -139,7 +139,7 @@ python build_folds.py \
 `fold_manifest.csv` مرجع اصلی Dataset در نسخه فعلی است. فایل قدیمی
 `manifest.csv` و Split تصادفی، مرجع اجرای فعلی نیستند.
 
-**نکته:** اسکریپت `build_folds.py` قبل از ساخت خروجی، وجود Workbook و
+**نکته:** اسکریپت `data/build_folds.py` قبل از ساخت خروجی، وجود Workbook و
 CSVهای ورودی را بررسی می‌کند. فایل `labels.csv` باید برای تمام Drawingهای
 موجود در `drawings.csv` رکورد متناظر داشته باشد؛ Label ناقص یا Drawing
 بدون Label نباید با حدس تکمیل شود.
@@ -431,7 +431,7 @@ Duplicate-content leakage را پوشش می‌دهند. در نسخه فعلی�
 ### اعتبارسنجی فایل‌های واقعی
 
 ``` bash
-python validate_data.py
+python -m data.validate_data
 ```
 
 این فرمان وجود فایل‌های تصویری اشاره‌شده در CSVها را نیز بررسی می‌کند. اگر
@@ -439,7 +439,7 @@ python validate_data.py
 نیستند:
 
 ``` bash
-python validate_data.py --skip-image-files
+python -m data.validate_data --skip-image-files
 ```
 
 ### اجرای Smoke Test آموزش
@@ -447,7 +447,7 @@ python validate_data.py --skip-image-files
 پس از اتصال Preprocessing به Train:
 
 ``` bash
-python train.py --fold-id 1 --epochs 1 --batch-size 2 --num-workers 0
+python -m training.baseline --fold-id 1 --epochs 1 --batch-size 2 --num-workers 0
 ```
 
 برای Fold 22 انتظار Validation metric نداشته باشید؛ این Fold در پروتکل
@@ -507,7 +507,7 @@ python train.py --fold-id 1 --epochs 1 --batch-size 2 --num-workers 0
 4.  تست‌های واحد Preprocessing موفق باشند؛
 5.  `train.py` و `eval.py` واقعاً از Transformهای جدید استفاده کنند؛
 6.  Manifest، Labelها و Foldها بدون تغییر ناخواسته باقی مانده باشند؛
-7.  `pytest -q` و `python validate_data.py` روی محیط داده واقعی اجرا و
+7.  `pytest -q` و `python -m data.validate_data` روی محیط داده واقعی اجرا و
     خروجی آن ثبت شده باشد.
 
 ------------------------------------------------------------------------
@@ -522,10 +522,10 @@ python train.py --fold-id 1 --epochs 1 --batch-size 2 --num-workers 0
   Workbook و ساخت Fold       `data/fold_protocol.py`
   Dataset و Transform پایه   `data/dataset.py`
   کنترل Leakage              `data/splits.py`
-  اجرای Audit                `audit_data.py`
-  ساخت Labelها               `finalize_labels.py`
-  ساخت Manifest              `build_folds.py`
-  اعتبارسنجی                 `validate_data.py`
+  اجرای Audit                `data/audit_data.py`
+  ساخت Labelها               `data/finalize_labels.py`
+  ساخت Manifest              `data/build_folds.py`
+  اعتبارسنجی                 `data/validate_data.py`
   آموزش                      `train.py`
   ارزیابی                    `eval.py`
   محل توسعه Preprocessing    `preprocessing/`

@@ -10,13 +10,15 @@ import json
 from pathlib import Path
 import zipfile
 
+from config import ROOT_DIR
+
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--dataset-dir", type=Path,
-                        default=Path(__file__).resolve().parent / "datasets")
+                        default=ROOT_DIR / "datasets")
     parser.add_argument("--output", type=Path,
-                        default=Path(__file__).resolve().parent / "outputs" / "shared_dataset"
+                        default=ROOT_DIR / "outputs" / "shared_dataset"
                         / "parkinson_dataset_v1.zip")
     args = parser.parse_args()
     dataset_dir = args.dataset_dir.resolve()

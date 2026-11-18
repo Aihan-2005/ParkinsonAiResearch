@@ -133,7 +133,7 @@ Run these commands from the repository root:
 ```bash
 source .venv/bin/activate
 python -m utils.check_inputs --fold-id 1 --batch-size 8
-python validate_data.py
+python -m data.validate_data
 python -m pytest -q
 ```
 

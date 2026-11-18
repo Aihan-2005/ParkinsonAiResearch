@@ -5,7 +5,8 @@ from pathlib import Path
 import pytest
 import torch
 
-import train_cv04_compact as compact
+from training import train_cv04_compact as compact
+from training import metric_knn
 import train_representation
 from test_representation_pipeline import TinyFrozenBackbone, representation_data
 from utils.io import sha256_file
@@ -51,6 +52,27 @@ def test_25_fold_budget_fits_14gb_and_rejects_insufficient_space(tmp_path):
         compact.storage_estimate(tmp_path, list(range(1, 26)), free_gb=8)
 
 
+def test_failed_weight_verification_preserves_existing_checkpoints(representation_data, monkeypatch):
+    data = representation_data
+    completed_source(data)
+    source = data["baseline"]
+    options = {"epochs": 1, "fold": 1, "manifest_sha256": sha256_file(data["manifest"])}
+    target = data["root"] / "compact.pt"
+    compact.compact_completed_baseline(source, target, **options)
+    source_hash, target_hash = sha256_file(source), sha256_file(target)
+    save = compact.atomic_checkpoint
+
+    def save_with_changed_weights(path, payload):
+        weights = {key: value + 1 for key, value in payload["model_state_dict"].items()}
+        save(path, {**payload, "model_state_dict": weights})
+
+    monkeypatch.setattr(compact, "atomic_checkpoint", save_with_changed_weights)
+    with pytest.raises(RuntimeError, match="failed exact verification"):
+        compact.compact_completed_baseline(source, target, **options)
+    assert sha256_file(source) == source_hash
+    assert sha256_file(target) == target_hash
+
+
 def test_resume_after_projection_interruption_reuses_compact_and_cleans_active(representation_data, monkeypatch):
     data = representation_data
     completed_source(data)
@@ -62,7 +84,7 @@ def test_resume_after_projection_interruption_reuses_compact_and_cleans_active(r
 
     def simulated_run(command):
         calls.append(command[0])
-        if command[0] == "train.py":
+        if command[0] == "training.baseline":
             dest = Path(command[command.index("--checkpoint-dir") + 1])
             dest.mkdir(parents=True)
             torch.save(torch.load(data["baseline"], weights_only=True), dest / "synthetic_last.pt")
@@ -76,16 +98,20 @@ def test_resume_after_projection_interruption_reuses_compact_and_cleans_active(r
     saved_hash = sha256_file(output / "baselines/fold01.pt")
     with pytest.raises(RuntimeError, match="disconnect"):
         compact.main(argv)
-    assert calls.count("train.py") == 1
+    assert calls.count("training.baseline") == 1
     assert saved_hash == sha256_file(output / "baselines/fold01.pt")
     with pytest.raises(ValueError, match="Recipe changed"):
         compact.main([*argv, "--temperature", "0.2"])
     assert json.loads((output / "recipe.json").read_text())["contrastive_loss"] == "supcon"
 
 
-def test_real_training_resume_compaction_and_selection(representation_data, monkeypatch, capsys):
-    import train
-    import tune_contrastive_knn
+@pytest.mark.parametrize("experiment", ["CV04", "CV07"])
+def test_real_training_resume_compaction_and_selection(representation_data, monkeypatch, capsys, experiment):
+    from training import baseline as train
+    from evaluation import tune_contrastive_knn
+    from evaluation import tune_triplet_knn
+
+    triplet = experiment == "CV07"
 
     class TinyTrainable(TinyFrozenBackbone):
         backbone_frozen = False
@@ -106,11 +132,12 @@ def test_real_training_resume_compaction_and_selection(representation_data, monk
     monkeypatch.setattr(train, "build_model", lambda **kwargs: TinyTrainable())
 
     def in_process(command):
-        if command[0] == "train.py":
+        if command[0] == "training.baseline":
             monkeypatch.setattr("sys.argv", command)
             train.main()
         else:
-            train_representation.main(command[1:], cv04=True)
+            assert command[:2] == ["training.metric_knn", "triplet" if triplet else "contrastive"]
+            metric_knn.main(command[1:])
 
     monkeypatch.setattr(compact, "run", in_process)
     output = data["root"] / "real_run"
@@ -118,6 +145,8 @@ def test_real_training_resume_compaction_and_selection(representation_data, monk
             "--output-dir", str(output), "--fold-end", "1", "--baseline-epochs", "2",
             "--projection-epochs", "2", "--device", "cpu", "--progress-json",
             "--checkpoint-every", "1"]
+    if triplet:
+        argv.extend(["--experiment", "CV07", "--margin", "0.5", "--knn-k", "1"])
     save = train._save_checkpoint
 
     def interrupt_after_save(path, payload):
@@ -139,7 +168,7 @@ def test_real_training_resume_compaction_and_selection(representation_data, monk
     assert {e["event"] for e in events} >= {"cv04_fold_start", "cv04_stage", "cv04_features",
                                             "epoch_start", "batch", "epoch_end", "cv04_complete"}
     assert {e["stage"] for e in events if e["event"] == "cv04_stage"} == {
-        "Focal WideResNet", "Contrastive projection"}
+        "Focal WideResNet", "Triplet projection" if triplet else "Contrastive projection"}
     cp = torch.load(output / "baselines/fold01.pt", weights_only=True)
     assert cp["epoch"] == 2 and "optimizer_state_dict" not in cp
     assert cp["training_config"]["loss"] == "focal"
@@ -147,7 +176,13 @@ def test_real_training_resume_compaction_and_selection(representation_data, monk
     compact.main([*argv, "--checkpoint-every", "5"])
     assert sha256_file(output / "baselines/fold01.pt") == baseline_hash
     assert json.loads((output / "recipe.json").read_text())["baseline"]["checkpoint_every"] == 5
-    tune_contrastive_knn.main(["--runs-dir", str(output / "projections"),
+    if triplet:
+        projection = torch.load(output / "projections/fixed_recipe/fold01/last.pt", weights_only=True)
+        assert projection["config"]["experiment"] == "CV07"
+        assert projection["config"]["margin"] == 0.5 and projection["config"]["knn_k"] == 1
+        assert not projection["config"]["normalize"]
+    selector = tune_triplet_knn if triplet else tune_contrastive_knn
+    selector.main(["--runs-dir", str(output / "projections"),
         "--manifest", str(data["manifest"]), "--root", str(data["root"]),
         "--output-dir", str(output / "selection"), "--fold-end", "1", "--device", "cpu"])
     _, _, selected = load_stage(output / "selection/fold01/selected.pt", data["manifest"],

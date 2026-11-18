@@ -1,7 +1,6 @@
 """Fixed, development-only review grid and source/config provenance."""
 from __future__ import annotations
 
-import hashlib
 import json
 from pathlib import Path
 
@@ -9,10 +8,7 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageOps
 
 from data.dataloader import SpiralImageTransform, composite_rgb
-
-
-def source_sha256(path: Path) -> str:
-    return hashlib.sha256(path.read_bytes()).hexdigest()
+from utils.io import sha256_file
 
 
 def _path(row: dict, root: Path) -> Path:
@@ -109,7 +105,7 @@ def create_review_grid(
     for index, drawing_id in enumerate(selected):
         row = candidates[drawing_id]
         path = _path(row, root)
-        before_hash = source_sha256(path)
+        before_hash = sha256_file(path)
         with Image.open(path) as source:
             source.load()
             rgb = composite_rgb(source)
@@ -127,7 +123,7 @@ def create_review_grid(
         displayed = ImageOps.contain(preview, (224, 224), method=Image.Resampling.NEAREST)
         canvas.paste(displayed, (700, y + 42))
         draw.line((0, y + row_height - 6, width, y + row_height - 6), fill="#dddddd")
-        after_hash = source_sha256(path)
+        after_hash = sha256_file(path)
         if before_hash != after_hash:
             raise RuntimeError(f"Raw source changed during preprocessing: {drawing_id}")
         if row.get("image_sha256") and before_hash != row["image_sha256"]:

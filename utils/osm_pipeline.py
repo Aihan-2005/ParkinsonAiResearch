@@ -1,4 +1,4 @@
-
+"""Checkpoint, prediction, and reporting helpers for OSM + KNN."""
 from __future__ import annotations
 
 import csv
@@ -9,16 +9,20 @@ from pathlib import Path
 import torch
 
 from config import CLASS_NAMES
+from config.experiments import OSM
 from data.dataloader import SpiralDataset
-from model.osm import OSMEmbeddingModel
 from utils.io import sha256_file, write_json
+from utils.metric_learning import knn_predict
 from utils.metrics import classification_metrics
-from utils.representation_pipeline import extract_features, load_baseline
+from utils.osm import OSMEmbeddingModel
+from utils.representation_pipeline import load_baseline
 
 OSM_FORMAT_VERSION = "osm-knn-v1"
 
 OSM_FIDELITY_NOTE = (
-    
+    "The loss follows the One-Sided Margin Loss equation on thesis page 56. "
+    "The frozen backbone, projection, optimizer, margins and KNN settings are "
+    "experiment choices for this reproduction."
 )
 
 
@@ -33,74 +37,23 @@ def config_digest(config: dict, source: dict) -> str:
     return hashlib.sha256(encoded).hexdigest()[:12]
 
 
-def atomic_checkpoint(path: Path, payload: dict) -> None:
-    path = Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_suffix(path.suffix + ".tmp")
-    torch.save(payload, temporary)
-    temporary.replace(path)
-
-
 def osm_knn_predict(
     queries: torch.Tensor,
     bank: torch.Tensor,
     targets: torch.Tensor,
     *,
-    k: int = 3,
-    distance: str = "l2",
-    weighting: str = "uniform",
+    k: int = OSM.knn_k,
+    distance: str = OSM.distance,
+    weighting: str = OSM.knn_weighting,
 ) -> tuple[torch.Tensor, torch.Tensor]:
-
-    if queries.ndim != 2 or bank.ndim != 2 or queries.shape[1] != bank.shape[1]:
-        raise ValueError("queries and bank must be matrices with matching feature dimensions")
+    """Return KNN predictions and vote fractions, assigning ties to Unknown."""
     if not queries.is_floating_point() or not bank.is_floating_point():
         raise TypeError("queries and bank must be floating-point tensors")
     if queries.device != bank.device:
         raise ValueError("queries and bank must be on the same device")
-    if not torch.isfinite(queries).all() or not torch.isfinite(bank).all():
-        raise ValueError("KNN inputs must be finite")
-    if bank.shape[0] == 0:
-        raise ValueError("KNN bank cannot be empty")
-    if targets.shape != (len(bank),) or targets.dtype != torch.long:
-        raise ValueError("targets must be int64 with one label per bank row")
     if targets.device != bank.device:
         raise ValueError("targets and bank must be on the same device")
-    if ((targets < 0) | (targets >= len(CLASS_NAMES))).any():
-        raise ValueError("KNN targets must use the project's Control/Parkinson/Unknown map")
-    if type(k) is not int or not 1 <= k <= len(bank):
-        raise ValueError("k must be between 1 and the training-bank size")
-    if distance not in {"l1", "l2"}:
-        raise ValueError("distance must be 'l1' or 'l2'")
-    if weighting not in {"uniform", "distance"}:
-        raise ValueError("weighting must be 'uniform' or 'distance'")
-
-    distances = torch.linalg.vector_norm(
-        queries[:, None, :] - bank[None, :, :],
-        ord=1 if distance == "l1" else 2,
-        dim=2,
-    )
-    indices = distances.argsort(dim=1, stable=True)[:, :k]
-    nearest = distances.gather(1, indices)
-    neighbor_labels = targets[indices]
-
-    weights = torch.ones_like(nearest)
-    if weighting == "distance":
-        zero = nearest == 0
-        inverse = nearest.clamp_min(torch.finfo(nearest.dtype).eps).reciprocal()
-
-        weights = torch.where(zero.any(dim=1, keepdim=True), zero.to(inverse.dtype), inverse)
-
-    votes = torch.zeros(
-        len(queries), len(CLASS_NAMES), device=queries.device, dtype=queries.dtype
-    )
-    votes.scatter_add_(1, neighbor_labels, weights)
-    votes = votes / votes.sum(dim=1, keepdim=True)
-
-    maximum = votes.max(dim=1, keepdim=True).values
-    ties = torch.isclose(votes, maximum, rtol=1e-6, atol=1e-8).sum(dim=1) > 1
-    predicted = votes.argmax(dim=1)
-    predicted[ties] = CLASS_NAMES.index("unknown")
-    return predicted, votes
+    return knn_predict(queries, bank, targets, k=k, distance=distance, weighting=weighting)
 
 
 def assert_no_participant_overlap(features, checkpoint: dict) -> None:
@@ -139,7 +92,6 @@ def predict_osm_stage(model: OSMEmbeddingModel, features, checkpoint: dict,
             **source_row,
             "true_label": CLASS_NAMES[int(features.targets[i])],
             "predicted_label": CLASS_NAMES[int(predicted[i])],
-
             "osm_score_head_prediction": CLASS_NAMES[int(score_predictions[i])],
         }
         for class_index, class_name in enumerate(CLASS_NAMES):
@@ -259,13 +211,13 @@ def load_osm_stage(
     drawing_ids = [row["drawing_id"] for row in training.rows]
     participant_ids = sorted({row["participant_id"] for row in training.rows})
     expected_targets = torch.tensor(
-        [CLASS_NAMES.index(row["expert_label"]) for row in training.rows],
+        [CLASS_NAMES.index(row["_label_name"]) for row in training.rows],
         dtype=torch.long,
     )
     if checkpoint.get("training_drawing_ids") != drawing_ids:
-        raise ValueError("OSM training drawing membership differs from the manifest")
+        raise ValueError("OSM training-only bank drawing membership differs from the manifest")
     if checkpoint.get("training_participant_ids") != participant_ids:
-        raise ValueError("OSM training participant membership differs from the manifest")
+        raise ValueError("OSM training-only bank participant membership differs from the manifest")
     if checkpoint.get("config_digest") != config_digest(checkpoint["config"], source):
         raise ValueError("OSM configuration/source digest mismatch")
 

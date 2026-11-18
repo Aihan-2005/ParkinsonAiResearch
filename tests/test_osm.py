@@ -1,7 +1,7 @@
 import pytest
 import torch
 
-from model.osm import OSMEmbeddingModel
+from utils.osm import OSMEmbeddingModel
 from utils.osm_loss import OSMLoss
 from utils.osm_pipeline import osm_knn_predict
 

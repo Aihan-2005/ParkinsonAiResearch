@@ -101,8 +101,8 @@ reweighting once. `--focal-alpha-mode inverse_frequency` is available for a late
 separately named experiment; its weights use training-fold labels only. None of
 these alpha choices is established as the thesis's original setting.
 
-The existing PNGs are coloured spirals, but their exact time-colour mapping and
-PNG/TXT pairing are not proven. The thesis separately reports a weaker
+The original PNGs are coloured scatter plots with an undocumented time-colour
+mapping. The thesis separately reports a weaker
 no-time-information focal model (46.9 +/- 2.5%); do not identify our inputs with
 that ablation or claim verified equality to the thesis renderer. Its final
 validation-weighted voting over 25 models on the test set is also not the pooled
@@ -117,7 +117,7 @@ Open the repository and its existing environment:
 ```bash
 cd "/Users/arya/Desktop/Parkinson Prediction Research/ParkinsonAiResearch"
 source .venv/bin/activate
-python validate_data.py
+python -m data.validate_data
 ```
 
 For a fresh checkout, create a Python 3.11 virtual environment and install
@@ -129,14 +129,14 @@ environments.
 Run each experiment:
 
 ```bash
-python train_all_folds.py --fold-start 1 --fold-end 1 \
+python -m training.baseline folds --fold-start 1 --fold-end 1 \
   --loss cross_entropy --pretrained --freeze-policy early --label-source consensus \
   --epochs 15 --batch-size 8 --image-size 224 --lr 1e-3 --backbone-lr 1e-5 \
   --weight-decay 1e-4 --seed 42 --num-workers 0 --device auto \
   --augmentation standard --rotation-degrees 10 --hflip-prob 0.5 --noise-std 0.01 \
   --sampling class_balanced --checkpoint-dir outputs/baselines/cross_entropy/checkpoints --resume
 
-python train_all_folds.py --fold-start 1 --fold-end 1 \
+python -m training.baseline folds --fold-start 1 --fold-end 1 \
   --loss focal --focal-gamma 2 --focal-alpha-mode uniform \
   --pretrained --freeze-policy early --label-source consensus \
   --epochs 15 --batch-size 8 --image-size 224 --lr 1e-3 --backbone-lr 1e-5 \
@@ -161,11 +161,11 @@ so 50 completed models can occupy many GB. Preserve checkpoints to resume.
 ## Aggregate after all 25 folds
 
 ```bash
-python aggregate_validation.py --loss cross_entropy --freeze-policy early --seed 42 \
+python -m evaluation.aggregate_validation --loss cross_entropy --freeze-policy early --seed 42 \
   --predictions-dir outputs/baselines/cross_entropy/validation_predictions \
   --output-dir outputs/baselines/cross_entropy/reports --require-complete
 
-python aggregate_validation.py --loss focal --focal-alpha-mode uniform \
+python -m evaluation.aggregate_validation --loss focal --focal-alpha-mode uniform \
   --freeze-policy early --seed 42 \
   --predictions-dir outputs/baselines/focal/validation_predictions \
   --output-dir outputs/baselines/focal/reports --require-complete
@@ -181,6 +181,39 @@ alongside macro F1 and the confusion matrix. Single-class and tiny fold scores
 should not be averaged blindly or treated as reliable multiclass estimates.
 Send both summary JSONs, prediction CSVs and histories for the next tuning pass.
 Keep final test data out of tuning.
+
+## Train on re-rendered no-time spirals in Colab
+
+`data/prepare_no_time_spirals.py` matches eligible development PNGs to TXT traces
+within each participant by checking the overlap between the plotted and recorded
+points. The match must be unique and pass the geometric checks. The script uses
+the matched `(x, y)` strokes to draw constant-width black lines on white and
+records the selected stroke ranges in `trace_pairs.csv`. It uses no timestamps.
+The generated dataset has its own manifest and retains the original drawing IDs,
+expert labels, and participant folds. The inputs are development-only.
+
+Open the [no-time Colab notebook](../notebooks/WideResNet_NoTime_Focal_Colab.ipynb)
+in VS Code, select a Colab GPU kernel, and upload
+`outputs/colab_upload/parkinson_no_time_spirals.zip` to `/content` on the selected
+server. The notebook runs 25 development folds for 15 epochs with gamma 2 and
+saves the checkpoints and validation reports under `/content/ParkinsonNoTime`.
+Rerun the training cell on the same VM to resume from the latest saved epoch.
+Full checkpoints for all folds use about 19 GB of VM disk space.
+
+To rebuild the inputs, run `python -m data.prepare_no_time_spirals` if the rendered
+dataset is missing. Then package the PNGs and trainer from the repository root.
+
+```bash
+python -m scripts.prepare_colab_upload \
+  --manifest outputs/no_time_spirals/dataset/fold_manifest.csv \
+  --root outputs/no_time_spirals/dataset \
+  --output outputs/colab_upload/parkinson_no_time_spirals.zip
+shasum -a 256 outputs/colab_upload/parkinson_no_time_spirals.zip
+```
+
+Update `BUNDLE_SHA256` in the notebook if you rebuild the ZIP. A comparison to
+the original colour PNGs measures the combined change from time-coloured scatter
+points to continuous monochrome strokes.
 
 ## Colab / VS Code notebook
 
@@ -231,19 +264,18 @@ account `aryakargar85@gmail.com` at
 `My Drive/ParkinsonResearch/datasets/parkinson_dataset_v1.zip`. All model
 notebooks can reuse this version without another dataset upload.
 
-The updated notebook uses this shared dataset and a separate code archive.
-Create a code snapshot locally after code changes:
+The notebook uses this shared dataset and a separate code archive.
+Build a code snapshot from the current checkout with this command.
 
 ```bash
 cd "/Users/arya/Desktop/Parkinson Prediction Research/ParkinsonAiResearch"
-python3 prepare_colab_code.py
+python3 -m scripts.prepare_colab_code
 ```
 
-The snapshot is `outputs/colab_upload/parkinson_training_code_v1.zip`. It has
-been uploaded to `My Drive/ParkinsonResearch` with explicit user approval.
-The training notebook can load both code and data directly from Drive.
-The local notebook has the exact expected archive checksum. When preparing a
-new code snapshot, update that checksum deliberately or use a new version.
+The command writes `outputs/colab_upload/parkinson_training_code.zip` and its
+SHA-256 checksum. The baseline notebook loads the dataset and its pinned v2
+code archive from Drive. To run a new snapshot in Colab, set the notebook's
+archive filename and checksum to match that snapshot.
 
 Expected Drive layout before training:
 
@@ -251,7 +283,7 @@ Expected Drive layout before training:
 My Drive/
   ParkinsonResearch/
     datasets/parkinson_dataset_v1.zip
-    parkinson_training_code_v1.zip
+    parkinson_training_code_v2.zip
 ```
 
 The shared dataset retains the original relative paths, finalized labels,

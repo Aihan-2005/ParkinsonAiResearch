@@ -2,8 +2,44 @@
 
 CV04 is implemented as a complete development workflow: one-fold training,
 resume, multiple-fold experiments, pooled development selection, frozen selected
-checkpoints, independent evaluation and unlabeled image inference. The notebook
-is `notebooks/CV04_VSCode_ColabDisk_Recovery.ipynb`. No new Python dependency is required.
+checkpoints, independent evaluation and unlabeled image inference. The recovery
+notebook is `notebooks/CV04_VSCode_ColabDisk_Recovery.ipynb`. For a fresh CV04
+run on the saved epoch-15 focal weights, use the notebook below. No new Python
+dependency is required.
+
+## Run CV04 with the saved epoch-15 weights
+
+Open the [epoch-15 notebook](../notebooks/WideResNet_Focal_Epoch15_Contrastive_KNN_Colab.ipynb)
+with a Colab GPU kernel. Run sections 1 and 2 to mount the Drive account with
+`ParkinsonResearch` and check the inputs. Run section 3 when you are ready to
+start or resume training, then run section 4 for the results.
+
+The default `BACKBONE_SOURCE = "retrained"` uses all 25 epoch-15 WideResNet-50-2
+checkpoints from the [gamma-2 Drive run](../notebooks/WideResNet_Focal_Gamma2_Epoch15_Drive_Colab.ipynb)
+with the original color spiral dataset. The notebook verifies each checkpoint's
+file hash before using its weights. Choose `BACKBONE_SOURCE = "original"` to
+use the earlier focal checkpoints or recover their weights from the corresponding
+DeepRBF `combined_model.pt` bundles.
+
+Each fold trains a normalized 64-dimensional supervised contrastive projection
+for 30 epochs and evaluates with Euclidean 3-NN using that fold's training
+drawings. The settings cell lists available and missing folds. The report is
+marked partial if any of the 25 development folds are missing. To add a
+recovered fold, put its original checkpoint or bundle in
+`/content/RecoveredWideResNet` using the filenames in the settings cell, then
+set the range to folds 1–25 and rerun from that cell. Completed folds are reused.
+
+Once projections and validation are complete for all 25 folds, the reporting
+cell runs the k = 3, 5, and 7 comparison on the same saved projections and
+training embedding banks. It displays pooled development accuracy and macro-F1
+for each k and includes `knn_comparison.csv` in the results ZIP. This step runs
+inference only.
+
+Checkpoints, logs, and reports are written under
+`/content/ParkinsonCV04Epoch15/run_retrained_v2` on the Colab VM by default.
+The `original` option uses `/content/ParkinsonCV04Epoch15/run`. Resume on the
+same VM or download the report ZIP and its matching frozen backbones before the
+VM resets.
 
 ## What follows the thesis
 
@@ -82,7 +118,7 @@ three-class map and 2048-D feature metadata must match. A CE source is refused
 unless `--allow-non-focal-baseline` explicitly records the ablation.
 
 ```bash
-python train_contrastive_knn.py \
+python -m training.metric_knn contrastive \
   --baseline-checkpoint /path/to/fold01_focal_last.pt --fold-id 1 \
   --output-dir outputs/cv04/supcon_temperature0.1/fold01
 ```
@@ -92,7 +128,7 @@ A fresh run refuses a nonempty output directory. The baseline file stays intact.
 For the earlier printed loss without normalization, use a separate output folder:
 
 ```bash
-python train_contrastive_knn.py \
+python -m training.metric_knn contrastive \
   --baseline-checkpoint /path/to/fold01_focal_last.pt --fold-id 1 \
   --contrastive-loss thesis_pairwise --margin 1 --no-normalize \
   --output-dir outputs/cv04/pairwise_margin1/fold01
@@ -108,11 +144,11 @@ constructs its own bank. Use `--dry-run` to inspect commands, or begin with
 `--fold-end 1` for a pilot.
 
 ```bash
-python train_contrastive_knn_all_folds.py \
+python -m training.metric_knn contrastive folds \
   --baseline-dir outputs/baselines/focal/checkpoints \
   --temperatures 0.07 0.1 0.2 --output-root outputs/cv04 --resume
 
-python tune_contrastive_knn.py --runs-dir outputs/cv04 \
+python -m evaluation.tune_contrastive_knn --runs-dir outputs/cv04 \
   --k-values 1 3 5 7 --distances l2 --weightings uniform distance \
   --output-dir outputs/cv04_selection
 ```
@@ -153,7 +189,7 @@ interval matching the thesis's unexplained +/- notation is manufactured.
 python eval_representation.py --checkpoint outputs/cv04_selection/fold01/selected.pt \
   --output-dir outputs/cv04_selection/reloaded_fold01
 
-python predict_contrastive_knn.py --checkpoint outputs/cv04_selection/fold01/selected.pt \
+python -m evaluation.predict_contrastive_knn --checkpoint outputs/cv04_selection/fold01/selected.pt \
   --images /path/to/new_spiral.png --output-dir outputs/cv04_inference
 ```
 
@@ -166,11 +202,9 @@ expert query labels. It writes neighbor vote fractions and source hashes.
 
 ## Colab and verification
 
-The current CV04 notebook is
-`notebooks/CV04_VSCode_ColabDisk_Recovery.ipynb`. Older CV04 notebook variants
-were removed to keep one entrypoint. Open it in VS Code with the existing remote
-Colab GPU server; the Mac is the editor and download destination, while all
-training executes on Colab's GPU.
+The CV04 recovery notebook is `notebooks/CV04_VSCode_ColabDisk_Recovery.ipynb`.
+Open it in VS Code with the existing remote Colab GPU server. Training executes
+on Colab's GPU, and you can download your results to the Mac.
 
 ### Setup and saved work
 

@@ -36,8 +36,8 @@ class TinyClassifier(nn.Module):
 
 
 def test_train_eval_use_and_restore_same_input_pipeline(image_manifest, monkeypatch):
-    import train
-    import eval as evaluate
+    from training import baseline as train
+    from evaluation import baseline as evaluate
 
     root = image_manifest["root"]
     data_config = replace(train.DATA, annotations_dir=root)

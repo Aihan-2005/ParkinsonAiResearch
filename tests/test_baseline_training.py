@@ -61,8 +61,8 @@ def test_balanced_replacement_sampler_uses_training_counts_only(image_manifest):
 
 @pytest.mark.parametrize("loss", ["cross_entropy", "focal"])
 def test_augmented_balanced_training_resume_matches_uninterrupted(image_manifest, monkeypatch, loss):
-    import train
-    import eval as evaluate
+    from training import baseline as train
+    from evaluation import baseline as evaluate
 
     root = image_manifest["root"]
     monkeypatch.setattr(train, "build_model", lambda **kwargs: TinyClassifier())

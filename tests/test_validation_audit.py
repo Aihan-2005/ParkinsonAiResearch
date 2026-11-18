@@ -1,4 +1,4 @@
-from validation_audit import build_validation_audit, expected_validation_roster
+from evaluation.validation_audit import build_validation_audit, expected_validation_roster
 
 
 def row(fold, drawing, participant, role, label, cohort="control"):

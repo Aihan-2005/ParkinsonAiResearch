@@ -7,7 +7,7 @@ from types import ModuleType, SimpleNamespace
 import pytest
 import torch
 
-import train
+from training import baseline as train
 from tests.test_preprocessing_entrypoints import TinyClassifier
 from utils.notebook_training import ProgressState, run_with_progress
 from utils.progress import PREFIX

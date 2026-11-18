@@ -9,9 +9,9 @@ import torch
 
 import eval_representation
 import train_representation
-import train_contrastive_knn_all_folds
-import tune_contrastive_knn
-from predict_contrastive_knn import predict_images
+from training import metric_knn
+from evaluation import tune_contrastive_knn
+from evaluation.predict_contrastive_knn import predict_images
 from test_representation_pipeline import representation_data  # Shared synthetic fixture.
 from utils.cv04_pipeline import expected_validation_rows, validate_oof
 from utils.metric_learning import ContrastiveLoss, SupervisedContrastiveLoss, make_contrastive_pairs
@@ -172,9 +172,9 @@ def test_cv04_rejects_ce_source_unless_explicit_ablation(representation_data):
 def test_cv04_fold_runner_maps_source_fold_and_forwards_recipe(representation_data, monkeypatch):
     data = representation_data
     calls = []
-    monkeypatch.setattr(train_contrastive_knn_all_folds.subprocess, "run",
+    monkeypatch.setattr(metric_knn.subprocess, "run",
                         lambda command, **kwargs: calls.append(command) or type("Result", (), {"returncode": 0})())
-    train_contrastive_knn_all_folds.main([
+    metric_knn.main(["contrastive", "folds",
         "--baseline-dir", str(data["root"]), "--baseline-glob", "baseline.pt",
         "--manifest", str(data["manifest"]), "--root", str(data["root"]),
         "--output-root", str(data["root"] / "runs"), "--fold-end", "1",

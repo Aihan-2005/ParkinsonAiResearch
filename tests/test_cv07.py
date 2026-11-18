@@ -7,11 +7,9 @@ import pytest
 import torch
 
 import eval_representation
-import predict_triplet_knn
-import train_contrastive_knn_all_folds
-import train_triplet_knn
-import train_triplet_knn_all_folds
-import tune_triplet_knn
+from evaluation import predict_triplet_knn
+from training import metric_knn
+from evaluation import tune_triplet_knn
 from test_representation_pipeline import representation_data
 from utils.io import sha256_file
 from utils.metric_learning import knn_predict
@@ -107,7 +105,7 @@ def test_triplet_projection_learns_and_knn_classifies_unseen_vectors():
 
 
 def train(data, output, *, epochs=2, resume=False, extra=()):
-    train_triplet_knn.main([
+    metric_knn.main(["triplet",
         "--baseline-checkpoint", str(data["baseline"]), "--fold-id", "1",
         "--manifest", str(data["manifest"]), "--root", str(data["root"]),
         "--output-dir", str(output), "--device", "cpu", "--epochs", str(epochs),
@@ -255,15 +253,15 @@ def test_triplet_empty_validation_report(representation_data):
 def test_triplet_fold_runner_forwards_only_triplet_recipe(representation_data, monkeypatch):
     data = representation_data
     calls = []
-    monkeypatch.setattr(train_contrastive_knn_all_folds.subprocess, "run",
+    monkeypatch.setattr(metric_knn.subprocess, "run",
         lambda command, **kwargs: calls.append(command) or type("Result", (), {"returncode": 0})())
-    train_triplet_knn_all_folds.main([
+    metric_knn.main(["triplet", "folds",
         "--baseline-dir", str(data["root"]), "--baseline-glob", "baseline.pt",
         "--manifest", str(data["manifest"]), "--root", str(data["root"]),
         "--output-root", str(data["root"] / "runs"), "--fold-end", "1",
         "--margins", "0.5", "1", "--triplet-mining", "batch_hard", "--positive-policy", "cross_participant"])
     assert len(calls) == 2
-    assert all("train_triplet_knn.py" in " ".join(c) and "--no-normalize" in c for c in calls)
+    assert all(c[2:5] == ["-m", "training.metric_knn", "triplet"] and "--no-normalize" in c for c in calls)
     assert all("--contrastive-loss" not in c and "--temperature" not in c for c in calls)
     assert {c[c.index("--margin") + 1] for c in calls} == {"0.5", "1.0"}
     assert all(c[c.index("--triplet-mining") + 1] == "batch_hard" for c in calls)
