@@ -11,7 +11,7 @@ import torch
 
 from config import CLASS_NAMES, DATA, ROOT_DIR
 from model.osm import OSMEmbeddingModel
-from utils.io import write_json
+from utils.io import sha256_file, write_json
 from utils.loops import select_device
 from utils.osm_loss import OSMLoss
 from utils.osm_pipeline import (
