@@ -2,19 +2,23 @@
 
 The default thesis-oriented run requires all four training groups:
 known Control, known Parkinson, expert-Unknown/clinical-Control and
-expert-Unknown/clinical-Parkinson. Missing groups stop training unless the
-user explicitly selects the ablation flag --allow-missing-groups.
+expert-Unknown/clinical-Parkinson. It balances these groups by replacement
+oversampling and applies configurable train-only image augmentation.
+Missing groups stop training unless --allow-missing-groups is selected.
 """
 from __future__ import annotations
 
 import argparse
 import json
 import math
+import random
 from pathlib import Path
 
 import torch
 
-from config import DATA, ROOT_DIR
+from config import CLASS_NAMES, DATA, PreprocessingConfig, ROOT_DIR
+from data.dataloader import SpiralDataset
+from data.rbf_augmentation import SpiralRBFTrainTransform
 from model.rbf import DeepRBF
 from utils.io import sha256_file
 from utils.loops import select_device
@@ -26,6 +30,11 @@ from utils.rbf_pipeline import (
     DEEP_RBF_FORMAT_VERSION,
     assert_no_participant_overlap,
     write_distance_table,
+)
+from utils.rbf_training import (
+    balanced_four_group_indices,
+    extract_augmented_epoch_features,
+    labels_from_dataset_rows,
 )
 
 
@@ -41,12 +50,23 @@ def parse_args() -> argparse.Namespace:
                         help="Per-class affine output width; 64 is a project default, not specified by the thesis.")
     parser.add_argument("--distance", choices=("l1", "l2"), default="l1")
     parser.add_argument("--distance-power", choices=("norm", "p_power"), default="norm",
-                        help="norm follows thesis p. 99; p_power follows paper Eq. 2.3.")
+                        help="For L1 both forms coincide; norm follows thesis p. 99.")
     parser.add_argument("--known-margin", type=float, default=1.0, help="Alpha in the known-sample loss.")
     parser.add_argument("--reject-margin", type=float, default=1.0, help="Lambda in the rejected-sample loss.")
     parser.add_argument("--beta", type=float, default=1.0, help="Relative weight of rejected examples; tune on development data.")
     parser.add_argument("--balance-groups", action=argparse.BooleanOptionalAction, default=True,
-                        help="Equalize known Control/Parkinson and rejected-origin groups by group means.")
+                        help="Also average the four group losses equally.")
+    parser.add_argument("--group-sampling", choices=("balanced_oversample", "none"),
+                        default="balanced_oversample",
+                        help="Replacement-oversample each nonempty thesis group to the largest group size.")
+    parser.add_argument("--augmentation", action=argparse.BooleanOptionalAction, default=True,
+                        help="Apply train-only rotation, flips and pixel noise; never applied to validation/test.")
+    parser.add_argument("--rotation-degrees", type=float, default=10.0,
+                        help="Maximum absolute train rotation; project default, not specified numerically in thesis.")
+    parser.add_argument("--horizontal-flip-prob", type=float, default=0.5)
+    parser.add_argument("--vertical-flip-prob", type=float, default=0.5)
+    parser.add_argument("--noise-std", type=float, default=0.01,
+                        help="Gaussian noise standard deviation on [0,1] RGB pixels; project default.")
     parser.add_argument(
         "--allow-missing-groups",
         action="store_true",
@@ -61,6 +81,7 @@ def parse_args() -> argparse.Namespace:
                         help="Allow a CE/other baseline only as a clearly marked ablation; thesis specifies Focal.")
     parser.add_argument("--resume", action="store_true")
     args = parser.parse_args()
+
     if min(args.epochs, args.rbf_dim, args.feature_batch_size) < 1:
         parser.error("epochs, rbf-dim and feature-batch-size must be positive")
     if not 0 <= args.seed < 2**32:
@@ -73,17 +94,27 @@ def parse_args() -> argparse.Namespace:
         parser.error("known/reject margins must be finite and positive")
     if not math.isfinite(args.beta) or args.beta < 0:
         parser.error("beta must be finite and nonnegative")
+    if not math.isfinite(args.rotation_degrees) or not 0 <= args.rotation_degrees <= 180:
+        parser.error("rotation-degrees must be finite and in [0, 180]")
+    if any(not math.isfinite(v) or not 0 <= v <= 1 for v in (
+        args.horizontal_flip_prob, args.vertical_flip_prob
+    )):
+        parser.error("flip probabilities must be finite and in [0, 1]")
+    if not math.isfinite(args.noise_std) or args.noise_std < 0:
+        parser.error("noise-std must be finite and nonnegative")
     return args
 
 
 def _rng_payload() -> dict:
-    value = {"torch_cpu_rng_state": torch.get_rng_state()}
+    value = {"torch_cpu_rng_state": torch.get_rng_state(), "python_rng_state": random.getstate()}
     if torch.cuda.is_available():
         value["torch_cuda_rng_state_all"] = torch.cuda.get_rng_state_all()
     return value
 
 
 def _restore_rng(payload: dict) -> None:
+    if "python_rng_state" in payload:
+        random.setstate(payload["python_rng_state"])
     if "torch_cpu_rng_state" in payload:
         torch.set_rng_state(payload["torch_cpu_rng_state"])
     if torch.cuda.is_available() and payload.get("torch_cuda_rng_state_all"):
@@ -95,16 +126,9 @@ def _resume_config_is_compatible(checkpoint: dict, config: dict, *, allow_missin
     if saved_config == config:
         return True
 
-    # Old checkpoints did not record the strict-four-group policy. They are
-    # resumable only when the saved diagnostics prove all four groups existed,
-    # unless the caller explicitly requests the missing-group ablation.
-    legacy_config = {key: value for key, value in config.items() if key != "require_all_four_groups"}
-    saved_diagnostics = checkpoint.get("training_diagnostics", {})
-    if saved_config != legacy_config:
-        return False
-    if allow_missing_groups:
-        return True
-    return saved_diagnostics.get("missing_groups") == []
+    # Older checkpoints predate the strict-four-group policy and the v2
+    # augmentation/sampling protocol. They are intentionally not resumable.
+    return False
 
 
 def main() -> None:
@@ -122,19 +146,38 @@ def main() -> None:
             "Focal Loss; pass --allow-non-focal-baseline only for an explicitly labelled ablation."
         )
 
-    train = extract_features(
-        backbone, source, manifest=args.manifest, root=args.root,
-        split="train", device=device, batch_size=args.feature_batch_size,
+    preprocessing = PreprocessingConfig.from_dict(source["preprocessing"]["config"])
+    effective_augmentation = {
+        "enabled": bool(args.augmentation),
+        "rotation_degrees": args.rotation_degrees if args.augmentation else 0.0,
+        "horizontal_flip_probability": args.horizontal_flip_prob if args.augmentation else 0.0,
+        "vertical_flip_probability": args.vertical_flip_prob if args.augmentation else 0.0,
+        "noise_std": args.noise_std if args.augmentation else 0.0,
+    }
+    train_transform = SpiralRBFTrainTransform(
+        preprocessing,
+        enabled=effective_augmentation["enabled"],
+        rotation_degrees=effective_augmentation["rotation_degrees"],
+        horizontal_flip_probability=effective_augmentation["horizontal_flip_probability"],
+        vertical_flip_probability=effective_augmentation["vertical_flip_probability"],
+        noise_std=effective_augmentation["noise_std"],
     )
+    train_dataset = SpiralDataset(
+        manifest_path=args.manifest,
+        root=args.root,
+        fold_id=args.fold_id,
+        split="train",
+        image_size=source["image_size"],
+        label_source="consensus",
+        transform=train_transform,
+    )
+    train_dataset.rows.sort(key=lambda row: row["drawing_id"])
     validation = extract_features(
         backbone, source, manifest=args.manifest, root=args.root,
         split="val", device=device, batch_size=args.feature_batch_size,
     )
-    del backbone
 
-    x = train.features.to(device)
-    y = train.targets.to(device)
-    clinical = train.clinical_targets.to(device)
+    y, clinical = labels_from_dataset_rows(train_dataset.rows)
     if not ((y == 0).any() and (y == 1).any()):
         raise ValueError("DeepRBF training requires expert-known Control and Parkinson examples in this fold")
 
@@ -151,7 +194,7 @@ def main() -> None:
 
     config = {
         "head": "class_specific_affine_deep_rbf",
-        "input_dim": 2048,
+        "input_dim": int(source["feature_dim"]),
         "rbf_dim": args.rbf_dim,
         "distance": args.distance,
         "distance_power": args.distance_power,
@@ -159,26 +202,28 @@ def main() -> None:
         "reject_margin": args.reject_margin,
         "beta": args.beta,
         "balance_groups": args.balance_groups,
+        "group_sampling": args.group_sampling,
+        "augmentation": train_transform.metadata(),
         "require_all_four_groups": not args.allow_missing_groups,
         "lr": args.lr,
         "weight_decay": args.weight_decay,
         "seed": args.seed,
-        "backbone_policy": "frozen_eval_features",
-        "batch_policy": "full_training_fold",
+        "backbone_policy": "frozen_eval_features_reembedded_each_epoch",
+        "batch_policy": "full_epoch_balanced_oversample" if args.group_sampling == "balanced_oversample" else "full_training_fold",
         "feature_batch_size": args.feature_batch_size,
     }
-    training_ids = [row["drawing_id"] for row in train.rows]
-    participant_ids = [row["participant_id"] for row in train.rows]
+    training_ids = [row["drawing_id"] for row in train_dataset.rows]
+    participant_ids = [row["participant_id"] for row in train_dataset.rows]
     assert_no_participant_overlap(
         validation, {"training_participant_ids": sorted(set(participant_ids))}
     )
 
     diagnostics = {
-        "training_images": len(train.rows),
+        "training_images": len(train_dataset.rows),
         "training_participants": len(set(participant_ids)),
         "expert_label_counts": {
             name: int((y == index).sum())
-            for index, name in enumerate(("control", "parkinson", "unknown"))
+            for index, name in enumerate(CLASS_NAMES)
         },
         "four_group_counts": group_counts,
         "missing_groups": missing_groups,
@@ -187,15 +232,24 @@ def main() -> None:
             if not args.allow_missing_groups
             else "explicit_missing_group_ablation"
         ),
+        "group_sampling": args.group_sampling,
+        "augmentation": train_transform.metadata(),
         "baseline_loss": source.get("baseline_loss"),
         "baseline_epoch": source.get("baseline_epoch"),
         "feature_extraction_device": str(device),
         "torch_version": str(torch.__version__),
-        "balancing": "equal_mean_per_nonempty_group" if args.balance_groups else "sample_mean",
+        "balancing": (
+            "replacement_oversampling_to_largest_group_plus_equal_group_loss"
+            if args.group_sampling == "balanced_oversample" and args.balance_groups
+            else "replacement_oversampling_to_largest_group"
+            if args.group_sampling == "balanced_oversample"
+            else "equal_mean_per_nonempty_group"
+            if args.balance_groups else "sample_mean"
+        ),
     }
     if not baseline_is_focal:
         diagnostics["baseline_focal_fidelity_warning"] = (
-            "The thesis specifies a Focal-trained WideResNet. This baseline metadata does not identify focal loss. "
+            "The thesis specifies a Focal-trained WideResNet. The source checkpoint does not identify focal loss. "
             "Treat this run as an ablation unless the checkpoint's training provenance confirms focal loss."
         )
     if missing_groups:
@@ -213,7 +267,9 @@ def main() -> None:
     if not args.resume and output_dir.exists() and any(output_dir.iterdir()):
         raise ValueError("Output directory is nonempty; use --resume or choose a new directory")
 
-    model = DeepRBF(2048, args.rbf_dim, args.distance, args.distance_power).to(device)
+    model = DeepRBF(
+        int(source["feature_dim"]), args.rbf_dim, args.distance, args.distance_power
+    ).to(device)
     criterion = DeepRBFLoss(
         args.known_margin,
         args.reject_margin,
@@ -235,8 +291,8 @@ def main() -> None:
             or checkpoint.get("source_baseline", {}).get("fold_manifest_sha256") != source["fold_manifest_sha256"]
         ):
             raise ValueError(
-                "Resume config, strict-group policy, source baseline or manifest differs. "
-                "Use a fresh output directory if the previous run omitted required groups."
+                "Resume config, v2 training protocol, source baseline or manifest differs. "
+                "Use a fresh output directory; v1 checkpoints cannot be resumed by this training protocol."
             )
         if checkpoint.get("training_drawing_ids") != training_ids:
             raise ValueError("Resume training membership differs")
@@ -271,15 +327,35 @@ def main() -> None:
         }
 
     print(
-        f"DeepRBF | fold={args.fold_id} | train={len(train.rows)} "
+        f"DeepRBF | fold={args.fold_id} | train={len(train_dataset.rows)} "
         f"val={len(validation.rows)} | {device}"
     )
     print(json.dumps(diagnostics, sort_keys=True))
     for epoch in range(start_epoch, args.epochs + 1):
+        if args.group_sampling == "balanced_oversample":
+            epoch_indices, epoch_group_counts = balanced_four_group_indices(
+                y, clinical,
+                generator=torch.Generator().manual_seed(args.seed + epoch),
+            )
+        else:
+            epoch_indices = torch.arange(len(train_dataset.rows), dtype=torch.long)
+            epoch_group_counts = group_counts
+
+        epoch_features = extract_augmented_epoch_features(
+            backbone,
+            train_dataset,
+            epoch_indices,
+            device=device,
+            batch_size=args.feature_batch_size,
+        )
+        x_epoch = epoch_features.features.to(device)
+        y_epoch = epoch_features.targets.to(device)
+        clinical_epoch = epoch_features.clinical_targets.to(device)
+
         model.train()
         optimizer.zero_grad(set_to_none=True)
-        distances = model(x)
-        loss = criterion(distances, y, clinical)
+        distances = model(x_epoch)
+        loss = criterion(distances, y_epoch, clinical_epoch)
         if not torch.isfinite(loss):
             raise ValueError("Nonfinite DeepRBF loss")
         loss.backward()
@@ -291,9 +367,17 @@ def main() -> None:
         optimizer.step()
         if any(not torch.isfinite(parameter).all() for parameter in model.parameters()):
             raise ValueError("Nonfinite DeepRBF parameter after optimizer step")
-        history.append({"epoch": epoch, "training_loss_before_update": float(loss.detach())})
+        history.append({
+            "epoch": epoch,
+            "training_loss_before_update": float(loss.detach()),
+            "epoch_training_images_after_oversampling": len(epoch_indices),
+            "epoch_four_group_counts": epoch_group_counts,
+        })
         atomic_checkpoint(last_path, payload(epoch))
-        print(f"Epoch {epoch:03d}/{args.epochs} | loss={float(loss.detach()):.6f}")
+        print(
+            f"Epoch {epoch:03d}/{args.epochs} | loss={float(loss.detach()):.6f} "
+            f"| epoch_images={len(epoch_indices)}"
+        )
 
     checkpoint = payload(args.epochs)
     checkpoint["stage_checkpoint_sha256"] = sha256_file(last_path)
