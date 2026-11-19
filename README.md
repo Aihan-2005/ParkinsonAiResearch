@@ -44,14 +44,18 @@ fold and margin experiments, development selection and unlabeled prediction.
 
 The [OSM + KNN Colab notebook](notebooks/04_OSM_Training_Local.ipynb) includes its training code, loads the epoch-15 focal WideResNet checkpoints from Drive, and saves OSM checkpoints on the Colab VM. After changing the training code, refresh the notebook with `python -m scripts.prepare_colab_code --embed-osm-notebook`.
 
-Metric learning and RBF implementation: [64-D contrastive + KNN and RBF L1/L2](README/METRIC_LEARNING_AND_RBF.md).
-Run `train_representation.py` after a fold-specific baseline, then reload with `eval_representation.py`.
+Thesis-oriented affine Deep-RBF: [architecture, thesis-fidelity limits and file map](README/DEEP_RBF_THESIS_ALIGNMENT_FA.md).
+The implementation is organized like the other project components:
+`training/deep_rbf.py`, `evaluation/deep_rbf.py`, `model/rbf.py`,
+`data/rbf_augmentation.py`, and the shared `utils/rbf_*.py` modules.
+Root-level `train_deep_rbf.py`, `eval_deep_rbf.py` and related commands are
+thin compatibility wrappers for existing notebooks.
 
-The RBF branch is a learned-centre prototype; metric learning currently covers
-contrastive + KNN and Triplet + KNN. See the [implementation audit](README/IMPLEMENTATION_AUDIT.md)
-for source fidelity, test results and remaining methods.
-
-Arya's metric-learning and RBF handoff: [ReadMEArya2 — implementation, verification and remaining work](README/ReadMEArya2.md).
+Metric learning (CV04/CV07) is a separate experiment, implemented in
+`training/representation.py` and `evaluation/representation.py`; it is not the
+Deep-RBF branch. The older [B4 metric/RBF handoff](README/ReadMEArya2.md) and
+[metric-learning guide](README/METRIC_LEARNING_AND_RBF.md) are historical
+documentation for the earlier learned-centre comparator.
 
 Current input pipeline: [preprocessing and data loading](README/ReadMEArya1.md).
 

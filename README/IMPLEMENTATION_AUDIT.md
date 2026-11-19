@@ -1,3 +1,5 @@
+> **Historical document:** this file describes the earlier B4 learned-centre RBF comparator. It is not the current thesis-oriented affine `DeepRBF` implementation. The current `train_representation.py` entry point supports metric/KNN only; the old `--branch rbf` examples in this document are not current commands. See [DEEP_RBF_THESIS_ALIGNMENT_FA.md](DEEP_RBF_THESIS_ALIGNMENT_FA.md) for the active affine Deep-RBF workflow.
+
 # Representation learning and RBF implementation audit
 
 **Superseding CV04 update (2026-11-12):** see [CV04_CONTRASTIVE_KNN.md](CV04_CONTRASTIVE_KNN.md).

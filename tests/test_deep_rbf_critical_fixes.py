@@ -7,7 +7,7 @@ import torch
 from utils.rbf_loss import DeepRBFLoss, deep_rbf_group_counts
 from utils.rbf_pipeline import write_decision_reports
 from utils.rbf_thresholds import clinical_image_metrics, threshold_grid_search
-from tune_deep_rbf_thresholds_all_folds import _has_both_clinical_classes
+from evaluation.deep_rbf_thresholds import _has_both_clinical_classes
 
 
 def test_four_group_counter_reports_all_training_groups():

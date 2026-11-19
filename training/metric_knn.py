@@ -9,8 +9,8 @@ import sys
 from pathlib import Path
 
 from config import ROOT_DIR
-from train_representation import main as train_fold
-from train_representation import parse_args as parse_training_options
+from training.representation import main as train_fold
+from training.representation import parse_args as parse_training_options
 from utils.baseline_checkpoints import discover_baselines
 from utils.io import sha256_file, write_json
 from utils.progress import emit_progress
