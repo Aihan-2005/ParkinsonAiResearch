@@ -1,11 +1,4 @@
-"""Train the class-specific affine Deep-RBF branch on one development fold.
 
-The default thesis-oriented run requires all four training groups:
-known Control, known Parkinson, expert-Unknown/clinical-Control and
-expert-Unknown/clinical-Parkinson. It balances these groups by replacement
-oversampling and applies configurable train-only image augmentation.
-Missing groups stop training unless --allow-missing-groups is selected.
-"""
 from __future__ import annotations
 
 import argparse
@@ -50,7 +43,7 @@ def parse_args() -> argparse.Namespace:
                         help="Per-class affine output width; 64 is a project default, not specified by the thesis.")
     parser.add_argument("--distance", choices=("l1", "l2"), default="l1")
     parser.add_argument("--distance-power", choices=("norm", "p_power"), default="norm",
-                        help="For L1 both forms coincide; norm follows thesis p. 99.")
+                        help="For L1 both forms coincide; norm follows thesis printed p. 77 (PDF p. 99).")
     parser.add_argument("--known-margin", type=float, default=1.0, help="Alpha in the known-sample loss.")
     parser.add_argument("--reject-margin", type=float, default=1.0, help="Lambda in the rejected-sample loss.")
     parser.add_argument("--beta", type=float, default=1.0, help="Relative weight of rejected examples; tune on development data.")
@@ -296,6 +289,8 @@ def main() -> None:
             )
         if checkpoint.get("training_drawing_ids") != training_ids:
             raise ValueError("Resume training membership differs")
+        if checkpoint.get("training_participant_ids") != sorted(set(participant_ids)):
+            raise ValueError("Resume training participant membership differs")
         saved_counts = checkpoint.get("training_diagnostics", {}).get("four_group_counts")
         if saved_counts is not None and saved_counts != group_counts:
             raise ValueError("Resume four-group counts differ from the current training fold")

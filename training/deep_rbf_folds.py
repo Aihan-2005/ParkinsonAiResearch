@@ -69,7 +69,7 @@ def parse_args() -> argparse.Namespace:
 
 def main() -> None:
     args = parse_args()
-    baselines = discover_baselines(args)
+    baselines = discover_baselines(args, require_comparable=True)
     script = Path(__file__).resolve().parents[1] / "train_deep_rbf.py"
 
     for fold, baseline in baselines.items():

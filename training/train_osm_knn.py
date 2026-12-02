@@ -1,4 +1,4 @@
-"""Train an OSM projection on frozen WideResNet features and evaluate KNN."""
+
 
 from __future__ import annotations
 
@@ -388,7 +388,7 @@ def _run_folds(argv: list[str]) -> Path:
     _validate_training_options(parser, args)
 
     # Validate all requested baselines before any fold starts; never guess among duplicates.
-    baselines = discover_baselines(args)
+    baselines = discover_baselines(args, require_comparable=True)
     run_dir = Path(args.output_root) / experiment_name(args)
     plan_rows = []
     for fold_id, baseline in baselines.items():

@@ -14,7 +14,6 @@ FOUR_GROUP_NAMES = (
     "rejected_clinical_parkinson",
 )
 
-
 def deep_rbf_group_counts(targets: torch.Tensor, clinical_targets: torch.Tensor) -> dict[str, int]:
 
     if targets.ndim != 1 or clinical_targets.shape != targets.shape:
