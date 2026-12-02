@@ -67,7 +67,7 @@ def main() -> None:
         fold_end=args.fold_end,
         allow_non_focal_baseline=False,
     )
-    baselines = discover_baselines(discovery)
+    baselines = discover_baselines(discovery, require_comparable=True)
     device = select_device(args.device)
 
     pooled_wrong_class: list[torch.Tensor] = []

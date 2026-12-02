@@ -1,10 +1,10 @@
-"""Select fold-local DeepRBF thresholds with a pooled development OOF fallback.
+"""Calibrate DeepRBF rejection thresholds using development validation only.
 
-Fold-local thresholds are selected only when that fold's validation split
-contains both clinical classes. Otherwise the pooled out-of-fold development
-threshold is used. Validation metrics in this file are threshold-selection
-metrics, not unbiased estimates of final performance. No test images are loaded.
+Pooled OOF validation is the default because individual two-leave-out folds are
+small. Local thresholds require a configurable minimum number of distinct
+participants in each clinical class. No held-out test images are loaded.
 """
+
 from __future__ import annotations
 
 import argparse
@@ -16,6 +16,7 @@ import torch
 
 from config import DATA, ROOT_DIR
 from utils.io import sha256_file, write_json
+from utils.baseline_checkpoints import discover_baselines
 from utils.loops import select_device
 from utils.rbf_pipeline import assert_no_participant_overlap, load_deep_rbf_checkpoint
 from utils.rbf_thresholds import quantile_threshold_grid, threshold_grid_search
@@ -45,38 +46,21 @@ def _has_both_clinical_classes(targets: torch.Tensor) -> bool:
 
 
 def _find_baselines(args: argparse.Namespace) -> dict[int, Path]:
-    expected_manifest = sha256_file(args.manifest)
-    found: dict[int, list[Path]] = {
-        fold: [] for fold in range(args.fold_start, args.fold_end + 1)
-    }
-    for path in sorted(args.baseline_dir.glob(args.baseline_glob)):
-        payload = torch.load(path, map_location="cpu", weights_only=True)
-        fold = payload.get("fold_id")
-        if type(fold) is not int or fold not in found:
-            continue
-        if (
-            payload.get("architecture") != "wide_resnet50_2"
-            or payload.get("label_source") != "consensus"
-            or payload.get("num_classes") != 3
-            or payload.get("feature_dim") != 2048
-            or payload.get("fold_manifest_sha256") != expected_manifest
-        ):
-            continue
-        loss = payload.get("loss")
-        if not isinstance(loss, dict) or loss.get("name") != "focal":
-            continue
-        found[fold].append(path)
+    args.allow_non_focal_baseline = False
+    return discover_baselines(args, require_comparable=True)
 
-    missing = [fold for fold, paths in found.items() if not paths]
-    duplicates = {fold: paths for fold, paths in found.items() if len(paths) > 1}
-    if missing:
-        raise FileNotFoundError(f"Missing matching WideResNet/Focal checkpoints for folds: {missing}")
-    if duplicates:
-        raise ValueError(
-            "More than one matching baseline checkpoint per fold; narrow --baseline-glob: "
-            + json.dumps({key: [str(path) for path in value] for key, value in duplicates.items()})
-        )
-    return {fold: paths[0] for fold, paths in found.items()}
+
+def _eligible_local_validation(local: dict, min_per_class: int) -> bool:
+    groups = {0: set(), 1: set()}
+    seen = {}
+    for participant, label in zip(local["participant_ids"], local["clinical_targets"].tolist()):
+        if label not in groups:
+            continue
+        if participant in seen and seen[participant] != label:
+            raise ValueError(f"Conflicting clinical labels for participant {participant}")
+        seen[participant] = label
+        groups[label].add(participant)
+    return all(len(group) >= min_per_class for group in groups.values())
 
 
 def main() -> None:
@@ -93,6 +77,8 @@ def main() -> None:
     parser.add_argument("--distance-grid", type=str)
     parser.add_argument("--gap-grid", type=str)
     parser.add_argument("--grid-size", type=int, default=21)
+    parser.add_argument("--threshold-policy", choices=("pooled", "local"), default="pooled")
+    parser.add_argument("--min-local-participants-per-class", type=int, default=5)
     parser.add_argument("--max-pd-to-control-rate", type=float, default=0.0)
     parser.add_argument("--min-coverage", type=float, default=0.0)
     parser.add_argument("--selection-unit", choices=("participants", "images"), default="participants")
@@ -103,6 +89,8 @@ def main() -> None:
 
     if not (1 <= args.fold_start <= args.fold_end <= 25):
         parser.error("fold range must satisfy 1 <= fold-start <= fold-end <= 25")
+    if args.min_local_participants_per_class < 1:
+        parser.error("min-local-participants-per-class must be positive")
     if args.grid_size < 2 or args.feature_batch_size < 1:
         parser.error("grid-size must be >=2 and feature-batch-size positive")
     if not 0 <= args.max_pd_to_control_rate <= 1 or not 0 <= args.min_coverage <= 1:
@@ -123,6 +111,7 @@ def main() -> None:
     fold_records: dict[int, dict] = {}
     fold_validation: dict[int, dict] = {}
     common_config: dict | None = None
+    common_stage = None
     participant_fold: dict[str, int] = {}
     seen_drawing_ids: set[str] = set()
 
@@ -135,6 +124,11 @@ def main() -> None:
         backbone, head, checkpoint = load_deep_rbf_checkpoint(
             checkpoint_path, args.manifest, args.root, device, baselines[fold]
         )
+        stage = (checkpoint.get("format_version"), checkpoint.get("epoch"))
+        if common_stage is None:
+            common_stage = stage
+        elif stage != common_stage:
+            raise ValueError("DeepRBF checkpoint versions or completed epochs differ; do not pool them")
         config = checkpoint["config"]
         if (
             config.get("distance") != args.distance
@@ -250,20 +244,16 @@ def main() -> None:
             })
 
     policy = (
-        "Fold-local development validation when both clinical classes are present; "
-        "otherwise pooled out-of-fold development fallback. Apply participant voting first; "
-        "enforce Parkinson-to-Control error and coverage constraints; then rank by "
-        "Parkinson precision, all-case Parkinson recall, accepted accuracy, coverage "
-        "and all-case accuracy."
-        if args.selection_unit == "participants"
-        else
-        "Fold-local image-level development validation when both clinical classes are present; "
-        "otherwise pooled out-of-fold development fallback. Enforce Parkinson-to-Control "
-        "error and coverage constraints, then rank by the same ordered metrics."
+        f"{args.threshold_policy} development OOF calibration; selection unit={args.selection_unit}; "
+        f"local calibration requires at least {args.min_local_participants_per_class} distinct participants "
+        "per clinical class, with pooled fallback. Enforce Parkinson-to-Control and coverage constraints; "
+        "rank by Parkinson precision, all-case recall, accepted accuracy, coverage and all-case accuracy."
     )
     report = {
         "status": "selected" if best is not None else "no_feasible_candidate",
         "selection_policy": policy,
+        "threshold_policy": args.threshold_policy,
+        "min_local_participants_per_class": args.min_local_participants_per_class,
         "selection_unit": args.selection_unit,
         "threshold_selection_metrics_role": THRESHOLD_SELECTION_ROLE,
         "max_pd_to_control_rate": args.max_pd_to_control_rate,
@@ -279,6 +269,8 @@ def main() -> None:
         "distance_grid": distance_grid,
         "gap_grid": gap_grid,
         "deep_rbf_config": common_config,
+        "stage_format_version": common_stage[0],
+        "stage_completed_epoch": common_stage[1],
         "manifest_sha256": sha256_file(args.manifest),
         "test_partition_loaded_or_evaluated": False,
     }
@@ -296,10 +288,14 @@ def main() -> None:
         local_best = None
         local_fallback_reason = None
 
-        if len(local["distances"]) == 0:
+        if args.threshold_policy == "pooled":
+            local_fallback_reason = "pooled_policy_selected"
+        elif len(local["distances"]) == 0:
             local_fallback_reason = "empty_fold_validation"
         elif not _has_both_clinical_classes(local["clinical_targets"]):
             local_fallback_reason = "fold_validation_does_not_contain_both_clinical_classes"
+        elif not _eligible_local_validation(local, args.min_local_participants_per_class):
+            local_fallback_reason = "insufficient_distinct_participants_per_clinical_class"
         else:
             local_radii, local_gaps = quantile_threshold_grid(
                 local["distances"], grid_size=args.grid_size
@@ -307,8 +303,8 @@ def main() -> None:
             _, local_best = threshold_grid_search(
                 local["distances"],
                 local["clinical_targets"],
-                local_radii,
-                local_gaps,
+                distance_grid if args.distance_grid is not None else local_radii,
+                gap_grid if args.gap_grid is not None else local_gaps,
                 max_pd_to_control_rate=args.max_pd_to_control_rate,
                 min_coverage=args.min_coverage,
                 participant_ids=local["participant_ids"],
@@ -321,6 +317,7 @@ def main() -> None:
         selected = local_best if local_best is not None else best
         threshold_source = (
             "fold_validation" if local_best is not None
+            else "pooled_oof_validation" if args.threshold_policy == "pooled"
             else "pooled_oof_validation_fallback"
         )
         source_folds = [fold] if local_best is not None else validation_folds
@@ -342,6 +339,8 @@ def main() -> None:
             "manifest_sha256": source["fold_manifest_sha256"],
             "baseline_sha256": source["sha256"],
             "selection_policy": policy,
+            "threshold_policy": args.threshold_policy,
+            "min_local_participants_per_class": args.min_local_participants_per_class,
             "selection_constraints": {
                 "max_pd_to_control_rate": args.max_pd_to_control_rate,
                 "min_coverage": args.min_coverage,
