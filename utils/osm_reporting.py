@@ -13,6 +13,8 @@ from config import CLASS_NAMES
 from data.dataloader import SpiralDataset
 from utils.io import sha256_file, write_json
 from utils.metrics import classification_metrics
+from utils.rbf_participant import aggregate_expert_reference
+from utils.baseline_checkpoints import assert_comparable_baseline_recipes
 
 
 def _read_csv(path: Path) -> list[dict[str, str]]:
@@ -32,10 +34,45 @@ def _write_csv_atomic(path: Path, rows: list[dict], fieldnames: list[str]) -> No
     temporary.replace(path)
 
 
+def participant_reports(rows: list[dict]) -> tuple[list[dict], dict | None, dict | None]:
+    """Apply the thesis voting rule to KNN predictions and separately to expert labels.
+
+    Expert participant references are derived from drawing labels, not independently
+    assigned diagnoses. Clinical labels are evaluated separately; missing/conflicting
+    clinical references are excluded and Unknown predictions count as errors.
+    """
+    predictions, metrics = aggregate_expert_reference(rows, expert_label_key="true_label")
+    if not predictions:
+        return [], None, None
+    valid = [row for row in predictions if row["true_clinical_label"] in {"control", "parkinson"}]
+    clinical = None
+    if valid:
+        clinical = classification_metrics(
+            [CLASS_NAMES.index(row["true_clinical_label"]) for row in valid],
+            [CLASS_NAMES.index(row["predicted_label"]) for row in valid], CLASS_NAMES,
+        )
+        clinical.update(sample_unit="participants", reference="clinical_diagnosis_unknown_predictions_count_as_errors",
+                        excluded_participants=len(predictions)-len(valid))
+    return predictions, metrics, clinical
+
+
+PARTICIPANT_FIELDS = ["participant_id", "num_images", "control_votes", "parkinson_votes",
+                      "unknown_votes", "true_clinical_label", "predicted_label", "decision_reason",
+                      "true_expert_label_derived"]
+
+
+def write_participant_reports(output_dir: Path, stem: str, rows: list[dict]) -> dict:
+    participants, expert, clinical = participant_reports(rows)
+    _write_csv_atomic(Path(output_dir) / f"{stem}_participant_predictions.csv", participants, PARTICIPANT_FIELDS)
+    return {"participant_count": len(participants), "participant_expert_metrics": expert,
+            "participant_clinical_metrics": clinical,
+            "participant_voting_rule": "all Parkinson => Parkinson; at least half Control => Control; otherwise Unknown"}
+
+
 def _expected_validation_rows(
     *, manifest: Path, root: Path, fold_id: int, image_size: int
-) -> dict[str, tuple[str, str]]:
-    """Return drawing_id -> (participant_id, expert_label) without opening images."""
+) -> dict[str, tuple[str, str, str]]:
+    """Return drawing_id -> (participant_id, expert_label, clinical_label) without opening images."""
     dataset = SpiralDataset(
         manifest_path=manifest,
         root=root,
@@ -48,7 +85,8 @@ def _expected_validation_rows(
     )
     dataset.rows.sort(key=lambda row: row["drawing_id"])
     return {
-        row["drawing_id"]: (row["participant_id"], row["_label_name"])
+        row["drawing_id"]: (row["participant_id"], row["_label_name"],
+                            str(row.get("clinical_label_recorded") or row["cohort"]).strip().casefold())
         for row in dataset.rows
     }
 
@@ -62,7 +100,7 @@ def aggregate_osm_oof(
     fold_end: int = 25,
     output_dir: Path | None = None,
 ) -> dict:
-    """Validate per-fold OSM validation files and write pooled image-level OOF.
+    """Validate per-fold OSM validation files and write pooled image- and participant-level OOF.
 
     ``runs_dir`` is the experiment folder containing ``fold01``, ``fold02``, ...
     Each fold must have a completed ``val_predictions.csv`` and ``val_report.json``.
@@ -84,6 +122,9 @@ def aggregate_osm_oof(
     fold_summaries: list[dict] = []
     seen_drawings: set[str] = set()
     expected_total = 0
+    participant_fold = {}
+    recipes = {}
+    run_signature = None
 
     for fold_id in range(fold_start, fold_end + 1):
         fold_dir = runs_dir / f"fold{fold_id:02d}"
@@ -101,6 +142,12 @@ def aggregate_osm_oof(
         source = report.get("source_baseline") or {}
         if source.get("sha256") != report.get("baseline_sha256"):
             raise ValueError(f"Fold {fold_id:02d} baseline hash differs between report and source metadata")
+        recipes[fold_id] = source.get("baseline_recipe")
+        signature = (report.get("config"), report.get("epoch"))
+        if run_signature is None:
+            run_signature = signature
+        elif signature != run_signature:
+            raise ValueError("OSM configuration or completed epoch differs across folds")
         image_size = int(source.get("image_size", 224))
         expected = _expected_validation_rows(
             manifest=manifest, root=root, fold_id=fold_id, image_size=image_size
@@ -124,9 +171,14 @@ def aggregate_osm_oof(
             if drawing_id in seen_drawings:
                 raise ValueError(f"Validation drawing {drawing_id!r} appears in more than one requested fold")
             seen_drawings.add(drawing_id)
-            expected_participant, expected_label = expected[drawing_id]
+            expected_participant, expected_label, expected_clinical = expected[drawing_id]
+            previous_fold = participant_fold.setdefault(expected_participant, fold_id)
+            if previous_fold != fold_id:
+                raise ValueError(f"Participant {expected_participant!r} occurs in multiple validation folds")
             if row.get("participant_id") != expected_participant:
                 raise ValueError(f"Participant mismatch for validation drawing {drawing_id}")
+            if row.get("clinical_label") != expected_clinical:
+                raise ValueError(f"Clinical-label mismatch for validation drawing {drawing_id}")
             if row.get("true_label") != expected_label:
                 raise ValueError(f"Expert-label mismatch for validation drawing {drawing_id}")
             if row.get("fold_id") != str(fold_id) or row.get("split") != "val":
@@ -174,6 +226,7 @@ def aggregate_osm_oof(
             "config_digest": report.get("config_digest"),
         })
 
+    assert_comparable_baseline_recipes(recipes)
     pooled.sort(key=lambda row: (int(row["fold_id"]), row["drawing_id"]))
     if pooled:
         targets = [CLASS_NAMES.index(row["true_label"]) for row in pooled]
@@ -216,6 +269,7 @@ def aggregate_osm_oof(
         "complete_development_schedule": complete_schedule,
         "manifest_sha256": manifest_hash,
         "image_expert_metrics": pooled_metrics,
+        **write_participant_reports(output_dir, "oof", pooled),
         "parkinson_precision": pd_metrics.get("precision"),
         "parkinson_recall": pd_metrics.get("recall"),
         "parkinson_f1": pd_metrics.get("f1"),

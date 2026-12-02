@@ -19,6 +19,7 @@ from data.dataloader import SpiralDataset, build_eval_transform
 from model import build_model
 from model.embedding import EmbeddingProjection
 from utils.io import sha256_file, write_json
+from utils.baseline_checkpoints import baseline_recipe
 from utils.metric_learning import knn_predict
 from utils.metrics import classification_metrics
 
@@ -77,6 +78,7 @@ def load_baseline(path: Path, manifest: Path, device: torch.device,
         "preprocessing": preprocessing, "image_size": config.image_size,
         "baseline_loss": checkpoint.get("loss"), "baseline_epoch": checkpoint.get("epoch"),
         "architecture": "wide_resnet50_2", "feature_dim": 2048,
+        "baseline_recipe": baseline_recipe(checkpoint),
     }
     return model, source
 

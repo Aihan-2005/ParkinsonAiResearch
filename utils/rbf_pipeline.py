@@ -12,15 +12,16 @@ from data.dataloader import SpiralDataset
 from model.rbf import DeepRBF, reject_distances
 from utils.io import sha256_file, write_json
 from utils.representation_pipeline import extract_features, load_baseline
-from utils.rbf_participant import aggregate_participant_votes
+from utils.rbf_participant import aggregate_expert_reference
 from utils.rbf_thresholds import clinical_image_metrics
 from utils.metrics import classification_metrics
 
-DEEP_RBF_FORMAT_VERSION = "deep-rbf-thesis-v1"
+DEEP_RBF_FORMAT_VERSION = "deep-rbf-thesis-v2"
+SUPPORTED_DEEP_RBF_FORMAT_VERSIONS = {"deep-rbf-thesis-v1", DEEP_RBF_FORMAT_VERSION}
 DEEP_RBF_FIDELITY_NOTE = (
     "Class-specific affine DeepRBF head based on thesis Fig. 4.7 and Habib Zadeh et al. Eq. 2.3; "
-    "margin objective follows thesis presentation p. 27 and paper Eqs. 3.1-3.2; "
-    "group-level balancing follows thesis p. 100. The thesis does not specify the RBF output width, "
+    "margin objective is adapted from paper Eqs. 3.1-3.2; thesis discusses the four-group loss "
+    "and balancing on printed p. 78 (PDF p. 100). The thesis does not specify the RBF output width, "
     "literal augmentation transform, exact margin values or threshold-selection objective."
 )
 VALID_PREDICTION_NAMES = {"control": 0, "parkinson": 1, "unknown": 2}
@@ -30,7 +31,7 @@ def load_deep_rbf_checkpoint(checkpoint_path: Path, manifest: Path, root: Path,
                              device: torch.device, baseline_path: Path | None = None):
     checkpoint_path, manifest, root = Path(checkpoint_path), Path(manifest), Path(root)
     checkpoint = torch.load(checkpoint_path, map_location="cpu", weights_only=True)
-    if checkpoint.get("format_version") != DEEP_RBF_FORMAT_VERSION:
+    if checkpoint.get("format_version") not in SUPPORTED_DEEP_RBF_FORMAT_VERSIONS:
         raise ValueError("Unsupported DeepRBF checkpoint format")
     if checkpoint.get("class_names") != ["control", "parkinson", "unknown"]:
         raise ValueError("DeepRBF checkpoint class mapping differs")
@@ -197,7 +198,9 @@ def write_decision_reports(output_dir: Path, image_rows: list[dict], checkpoint:
             encoding="utf-8",
         )
 
-    participants = aggregate_participant_votes(image_rows)
+    participants, participant_expert_metrics = aggregate_expert_reference(
+        image_rows, expert_label_key="true_expert_label"
+    )
     participant_path = output_dir / f"{split}_participant_predictions.csv"
     if participants:
         with participant_path.open("w", encoding="utf-8-sig", newline="") as stream:
@@ -207,7 +210,7 @@ def write_decision_reports(output_dir: Path, image_rows: list[dict], checkpoint:
     else:
         participant_path.write_text(
             "participant_id,num_images,control_votes,parkinson_votes,unknown_votes,"
-            "true_clinical_label,predicted_label,decision_reason\n",
+            "true_clinical_label,predicted_label,decision_reason,true_expert_label_derived\n",
             encoding="utf-8",
         )
 
@@ -265,10 +268,12 @@ def write_decision_reports(output_dir: Path, image_rows: list[dict], checkpoint:
         "image_level_expert_metrics": image_expert_metrics,
         "image_level_clinical_metrics": image_clinical_metrics,
         "participant_level_clinical_metrics": participant_metrics,
+        "participant_level_expert_metrics": participant_expert_metrics,
         "metric_reference": {
             "image_level_expert": "true_expert_label; three classes including Unknown",
             "image_level_clinical": "clinical_label; binary Control/Parkinson; unknown references excluded",
             "participant_level_clinical": "participant voting; binary clinical reference",
+            "participant_level_expert": "derived by voting over drawing-level expert labels; not an independent diagnosis",
         },
         "evaluation_interpretation": (
             "Validation metrics are threshold-selection results, not an unbiased final performance estimate."

@@ -15,6 +15,7 @@ from utils.io import sha256_file, write_json
 from utils.metric_learning import knn_predict
 from utils.metrics import classification_metrics
 from utils.osm import OSMEmbeddingModel
+from utils.osm_reporting import write_participant_reports
 from utils.representation_pipeline import load_baseline
 
 OSM_FORMAT_VERSION = "osm-knn-v1"
@@ -151,6 +152,7 @@ def write_osm_predictions(
         "status": "ok" if rows else "empty_validation",
         "sample_count": len(rows),
         "knn_metrics": _metrics_for_rows(rows, "predicted_label"),
+        **write_participant_reports(output_dir, split, rows),
         "osm_score_head_diagnostic_metrics": _metrics_for_rows(
             rows, "osm_score_head_prediction"
         ),
@@ -196,6 +198,10 @@ def load_osm_stage(
     )
     if restored_source["preprocessing"] != source["preprocessing"]:
         raise ValueError("OSM/source baseline preprocessing mismatch")
+    # The exact baseline hash was verified above; enrich old reports without retraining.
+    if source.get("baseline_recipe") is not None and source["baseline_recipe"] != restored_source.get("baseline_recipe"):
+        raise ValueError("OSM/source baseline recipe mismatch")
+    source["baseline_recipe"] = restored_source.get("baseline_recipe")
 
 
     training = SpiralDataset(

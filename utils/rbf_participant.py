@@ -3,10 +3,12 @@ from __future__ import annotations
 
 from collections import defaultdict
 
+from config import CLASS_NAMES
+from utils.metrics import classification_metrics
+
 
 def aggregate_participant_votes(image_rows: list[dict]) -> list[dict]:
-
-
+    """Apply the thesis participant-level prediction rule without using references."""
     grouped: dict[str, list[dict]] = defaultdict(list)
     for row in image_rows:
         participant_id = str(row.get("participant_id", "")).strip()
@@ -49,3 +51,28 @@ def aggregate_participant_votes(image_rows: list[dict]) -> list[dict]:
             "decision_reason": reason,
         })
     return result
+
+
+def aggregate_expert_reference(image_rows: list[dict], *, expert_label_key: str) -> tuple[list[dict], dict | None]:
+    """Report a derived expert reference using the same voting rule as predictions.
+
+    This is not an independently assigned participant-level clinical diagnosis.
+    """
+    labels = [str(row.get(expert_label_key, "")).strip().casefold() for row in image_rows]
+    if any(label not in CLASS_NAMES for label in labels):
+        raise ValueError(f"Every image prediction row must contain a valid {expert_label_key}")
+    participants = aggregate_participant_votes(image_rows)
+    expert_votes = aggregate_participant_votes([
+        {**row, "predicted_label": label} for row, label in zip(image_rows, labels)
+    ])
+    expert = {row["participant_id"]: row["predicted_label"] for row in expert_votes}
+    for row in participants:
+        row["true_expert_label_derived"] = expert[row["participant_id"]]
+    if not participants:
+        return [], None
+    metrics = classification_metrics(
+        [CLASS_NAMES.index(row["true_expert_label_derived"]) for row in participants],
+        [CLASS_NAMES.index(row["predicted_label"]) for row in participants], CLASS_NAMES,
+    )
+    metrics.update(sample_unit="participants", reference="expert_drawing_labels_aggregated_by_voting_rule")
+    return participants, metrics
