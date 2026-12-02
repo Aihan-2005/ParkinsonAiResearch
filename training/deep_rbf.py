@@ -25,7 +25,7 @@ from utils.rbf_pipeline import (
     write_distance_table,
 )
 from utils.rbf_training import (
-    balanced_four_group_indices,
+    balanced_four_group_batches,
     extract_augmented_epoch_features,
     labels_from_dataset_rows,
 )
@@ -57,7 +57,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--rotation-degrees", type=float, default=10.0,
                         help="Maximum absolute train rotation; project default, not specified numerically in thesis.")
     parser.add_argument("--horizontal-flip-prob", type=float, default=0.5)
-    parser.add_argument("--vertical-flip-prob", type=float, default=0.5)
+    parser.add_argument("--vertical-flip-prob", type=float, default=0.0)
     parser.add_argument("--noise-std", type=float, default=0.01,
                         help="Gaussian noise standard deviation on [0,1] RGB pixels; project default.")
     parser.add_argument(
@@ -69,14 +69,18 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--weight-decay", type=float, default=0.0)
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--device", default="auto")
-    parser.add_argument("--feature-batch-size", type=int, default=8)
+    parser.add_argument("--feature-batch-size", type=int, default=8,
+                        help="Batch size used only for frozen WideResNet feature extraction.")
+    parser.add_argument("--samples-per-group-per-batch", type=int, default=8,
+                        help="DeepRBF head mini-batch size per each of the four groups (default total batch=32).")
     parser.add_argument("--allow-non-focal-baseline", action="store_true",
                         help="Allow a CE/other baseline only as a clearly marked ablation; thesis specifies Focal.")
     parser.add_argument("--resume", action="store_true")
     args = parser.parse_args()
 
-    if min(args.epochs, args.rbf_dim, args.feature_batch_size) < 1:
-        parser.error("epochs, rbf-dim and feature-batch-size must be positive")
+    if min(args.epochs, args.rbf_dim, args.feature_batch_size,
+           args.samples_per_group_per_batch) < 1:
+        parser.error("epochs, rbf-dim, feature-batch-size and samples-per-group-per-batch must be positive")
     if not 0 <= args.seed < 2**32:
         parser.error("seed must be in [0, 2**32)")
     if not math.isfinite(args.lr) or args.lr <= 0:
@@ -196,13 +200,20 @@ def main() -> None:
         "beta": args.beta,
         "balance_groups": args.balance_groups,
         "group_sampling": args.group_sampling,
+        "samples_per_group_per_batch": args.samples_per_group_per_batch,
         "augmentation": train_transform.metadata(),
         "require_all_four_groups": not args.allow_missing_groups,
         "lr": args.lr,
         "weight_decay": args.weight_decay,
         "seed": args.seed,
         "backbone_policy": "frozen_eval_features_reembedded_each_epoch",
-        "batch_policy": "full_epoch_balanced_oversample" if args.group_sampling == "balanced_oversample" else "full_training_fold",
+        "batch_policy": (
+            "four_group_balanced_minibatches"
+            if args.group_sampling == "balanced_oversample" and not missing_groups
+            else "random_minibatches_without_group_oversampling"
+        ),
+        "samples_per_group_per_batch": args.samples_per_group_per_batch,
+        "head_batch_size": 4 * args.samples_per_group_per_batch,
         "feature_batch_size": args.feature_batch_size,
     }
     training_ids = [row["drawing_id"] for row in train_dataset.rows]
@@ -232,12 +243,12 @@ def main() -> None:
         "feature_extraction_device": str(device),
         "torch_version": str(torch.__version__),
         "balancing": (
-            "replacement_oversampling_to_largest_group_plus_equal_group_loss"
-            if args.group_sampling == "balanced_oversample" and args.balance_groups
-            else "replacement_oversampling_to_largest_group"
-            if args.group_sampling == "balanced_oversample"
-            else "equal_mean_per_nonempty_group"
-            if args.balance_groups else "sample_mean"
+            "replacement_oversampling_into_equal_four_group_minibatches_plus_equal_group_loss"
+            if args.group_sampling == "balanced_oversample" and args.balance_groups and not missing_groups
+            else "replacement_oversampling_into_equal_four_group_minibatches"
+            if args.group_sampling == "balanced_oversample" and not missing_groups
+            else "random_minibatches_with_equal_mean_per_present_group"
+            if args.balance_groups else "random_minibatches_with_sample_mean"
         ),
     }
     if not baseline_is_focal:
@@ -268,7 +279,9 @@ def main() -> None:
         args.reject_margin,
         args.beta,
         args.balance_groups,
-        require_all_groups=not args.allow_missing_groups,
+        # The complete fold was checked above. In mini-batch mode, the
+        # optional "none" sampler can produce a batch without every group.
+        require_all_groups=False,
     )
     optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=args.weight_decay)
     history: list[dict] = []
@@ -305,6 +318,7 @@ def main() -> None:
     def payload(epoch: int) -> dict:
         return {
             "format_version": DEEP_RBF_FORMAT_VERSION,
+            "fold_id": int(source["fold_id"]),
             "stage": "class_specific_affine_deep_rbf",
             "config": config,
             "source_baseline": source,
@@ -327,15 +341,21 @@ def main() -> None:
     )
     print(json.dumps(diagnostics, sort_keys=True))
     for epoch in range(start_epoch, args.epochs + 1):
-        if args.group_sampling == "balanced_oversample":
-            epoch_indices, epoch_group_counts = balanced_four_group_indices(
-                y, clinical,
-                generator=torch.Generator().manual_seed(args.seed + epoch),
+        sampler_generator = torch.Generator(device="cpu").manual_seed(args.seed + epoch)
+        if args.group_sampling == "balanced_oversample" and not missing_groups:
+            batches, epoch_group_counts = balanced_four_group_batches(
+                y,
+                clinical,
+                samples_per_group_per_batch=args.samples_per_group_per_batch,
+                generator=sampler_generator,
             )
         else:
-            epoch_indices = torch.arange(len(train_dataset.rows), dtype=torch.long)
+            order = torch.randperm(len(train_dataset.rows), generator=sampler_generator)
+            head_batch_size = 4 * args.samples_per_group_per_batch
+            batches = list(order.split(head_batch_size))
             epoch_group_counts = group_counts
 
+        epoch_indices = torch.cat(batches)
         epoch_features = extract_augmented_epoch_features(
             backbone,
             train_dataset,
@@ -348,30 +368,166 @@ def main() -> None:
         clinical_epoch = epoch_features.clinical_targets.to(device)
 
         model.train()
-        optimizer.zero_grad(set_to_none=True)
-        distances = model(x_epoch)
-        loss = criterion(distances, y_epoch, clinical_epoch)
-        if not torch.isfinite(loss):
-            raise ValueError("Nonfinite DeepRBF loss")
-        loss.backward()
-        if any(
-            parameter.grad is not None and not torch.isfinite(parameter.grad).all()
-            for parameter in model.parameters()
-        ):
-            raise ValueError("Nonfinite DeepRBF gradient")
-        optimizer.step()
-        if any(not torch.isfinite(parameter).all() for parameter in model.parameters()):
-            raise ValueError("Nonfinite DeepRBF parameter after optimizer step")
+        component_names = (
+            "known_control_loss",
+            "known_parkinson_loss",
+            "rejected_clinical_control_loss",
+            "rejected_clinical_parkinson_loss",
+            "known_loss",
+            "reject_loss",
+            "total_loss",
+        )
+        component_sums = {name: 0.0 for name in component_names}
+        group_names = (
+            "known_control",
+            "known_parkinson",
+            "rejected_clinical_control",
+            "rejected_clinical_parkinson",
+        )
+        group_distance_sums = {
+            name: torch.zeros(2, dtype=torch.float64) for name in group_names
+        }
+        group_distance_counts = {name: 0 for name in group_names}
+        violation_counts = {
+            "known_control_wrong_class_below_margin": 0,
+            "known_parkinson_wrong_class_below_margin": 0,
+            "rejected_control_distances_below_margin": 0,
+            "rejected_parkinson_distances_below_margin": 0,
+        }
+        violation_denominators = {
+            "known_control_wrong_class_below_margin": 0,
+            "known_parkinson_wrong_class_below_margin": 0,
+            "rejected_control_distances_below_margin": 0,
+            "rejected_parkinson_distances_below_margin": 0,
+        }
+        total_weight = 0
+        gradient_norm_sum = 0.0
+        offset = 0
+
+        for batch_indices in batches:
+            batch_count = int(batch_indices.numel())
+            end_offset = offset + batch_count
+            batch_features = x_epoch[offset:end_offset]
+            batch_targets = y_epoch[offset:end_offset]
+            batch_clinical = clinical_epoch[offset:end_offset]
+            offset = end_offset
+
+            optimizer.zero_grad(set_to_none=True)
+            distances = model(batch_features)
+            parts = criterion.components(distances, batch_targets, batch_clinical)
+            loss = parts["total_loss"]
+            if not torch.isfinite(loss):
+                raise ValueError(f"Nonfinite DeepRBF loss in fold {args.fold_id}, epoch {epoch}")
+            loss.backward()
+
+            gradient_sq = 0.0
+            for parameter in model.parameters():
+                if parameter.grad is not None:
+                    if not torch.isfinite(parameter.grad).all():
+                        raise ValueError(
+                            f"Nonfinite DeepRBF gradient in fold {args.fold_id}, epoch {epoch}"
+                        )
+                    gradient_sq += float(parameter.grad.detach().double().pow(2).sum())
+            gradient_norm_sum += math.sqrt(gradient_sq)
+
+            for name in component_names:
+                component_sums[name] += float(parts[name].detach()) * batch_count
+
+            masks = {
+                "known_control": batch_targets == 0,
+                "known_parkinson": batch_targets == 1,
+                "rejected_clinical_control": (batch_targets == 2) & (batch_clinical == 0),
+                "rejected_clinical_parkinson": (batch_targets == 2) & (batch_clinical == 1),
+            }
+            for name, mask in masks.items():
+                count = int(mask.sum().item())
+                if count:
+                    group_distance_sums[name] += distances[mask].detach().double().sum(dim=0).cpu()
+                    group_distance_counts[name] += count
+
+            known_control_mask = masks["known_control"]
+            if bool(known_control_mask.any()):
+                wrong = distances[known_control_mask, 1]
+                violation_counts["known_control_wrong_class_below_margin"] += int(
+                    (wrong < args.known_margin).sum().item()
+                )
+                violation_denominators["known_control_wrong_class_below_margin"] += int(wrong.numel())
+
+            known_parkinson_mask = masks["known_parkinson"]
+            if bool(known_parkinson_mask.any()):
+                wrong = distances[known_parkinson_mask, 0]
+                violation_counts["known_parkinson_wrong_class_below_margin"] += int(
+                    (wrong < args.known_margin).sum().item()
+                )
+                violation_denominators["known_parkinson_wrong_class_below_margin"] += int(wrong.numel())
+
+            rejected_control_mask = masks["rejected_clinical_control"]
+            if bool(rejected_control_mask.any()):
+                rejected_distances = distances[rejected_control_mask]
+                violation_counts["rejected_control_distances_below_margin"] += int(
+                    (rejected_distances < args.reject_margin).sum().item()
+                )
+                violation_denominators["rejected_control_distances_below_margin"] += int(
+                    rejected_distances.numel()
+                )
+
+            rejected_parkinson_mask = masks["rejected_clinical_parkinson"]
+            if bool(rejected_parkinson_mask.any()):
+                rejected_distances = distances[rejected_parkinson_mask]
+                violation_counts["rejected_parkinson_distances_below_margin"] += int(
+                    (rejected_distances < args.reject_margin).sum().item()
+                )
+                violation_denominators["rejected_parkinson_distances_below_margin"] += int(
+                    rejected_distances.numel()
+                )
+
+            optimizer.step()
+            if any(not torch.isfinite(parameter).all() for parameter in model.parameters()):
+                raise ValueError(
+                    f"Nonfinite DeepRBF parameter after optimizer step in fold {args.fold_id}, epoch {epoch}"
+                )
+            total_weight += batch_count
+
+        if offset != len(epoch_indices):
+            raise RuntimeError("DeepRBF mini-batch feature slices do not cover the extracted epoch features")
+
+        mean_components = {
+            name: value / max(total_weight, 1)
+            for name, value in component_sums.items()
+        }
+        group_distance_means = {
+            name: (
+                (group_distance_sums[name] / group_distance_counts[name]).tolist()
+                if group_distance_counts[name] else None
+            )
+            for name in group_names
+        }
+        margin_violation_rates = {
+            name: (
+                violation_counts[name] / violation_denominators[name]
+                if violation_denominators[name] else None
+            )
+            for name in violation_counts
+        }
         history.append({
             "epoch": epoch,
-            "training_loss_before_update": float(loss.detach()),
-            "epoch_training_images_after_oversampling": len(epoch_indices),
+            "training_loss_before_update": mean_components["total_loss"],
+            "loss_components": mean_components,
+            "group_mean_distances_control_parkinson": group_distance_means,
+            "margin_violation_rates": margin_violation_rates,
+            "epoch_training_images_after_oversampling": int(len(epoch_indices)),
             "epoch_four_group_counts": epoch_group_counts,
+            "optimizer_steps": len(batches),
+            "head_batch_size": 4 * args.samples_per_group_per_batch,
+            "mean_gradient_norm": gradient_norm_sum / max(len(batches), 1),
         })
         atomic_checkpoint(last_path, payload(epoch))
         print(
-            f"Epoch {epoch:03d}/{args.epochs} | loss={float(loss.detach()):.6f} "
-            f"| epoch_images={len(epoch_indices)}"
+            f"Epoch {epoch:03d}/{args.epochs} | "
+            f"loss={mean_components['total_loss']:.6f} "
+            f"| known={mean_components['known_loss']:.6f} "
+            f"| reject={mean_components['reject_loss']:.6f} "
+            f"| steps={len(batches)} | samples={len(epoch_indices)}"
         )
 
     checkpoint = payload(args.epochs)

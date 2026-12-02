@@ -24,7 +24,7 @@ class SpiralRBFTrainTransform:
         enabled: bool = True,
         rotation_degrees: float = 10.0,
         horizontal_flip_probability: float = 0.5,
-        vertical_flip_probability: float = 0.5,
+        vertical_flip_probability: float = 0.0,
         noise_std: float = 0.01,
     ) -> None:
         self.config = config or PreprocessingConfig()
@@ -83,6 +83,7 @@ class SpiralRBFTrainTransform:
             "rotation_degrees": self.rotation_degrees,
             "horizontal_flip_probability": self.horizontal_flip_probability,
             "vertical_flip_probability": self.vertical_flip_probability,
+            "vertical_flip_policy": "disabled_by_default_to_preserve_drawing_orientation",
             "gaussian_noise_std_pixel_scale_0_1": self.noise_std,
             "parameter_source": "configurable_project_defaults_not_numeric_values_recovered_from_thesis",
         }

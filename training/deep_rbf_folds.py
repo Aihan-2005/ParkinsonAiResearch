@@ -33,7 +33,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--augmentation", action=argparse.BooleanOptionalAction, default=True)
     parser.add_argument("--rotation-degrees", type=float, default=10.0)
     parser.add_argument("--horizontal-flip-prob", type=float, default=0.5)
-    parser.add_argument("--vertical-flip-prob", type=float, default=0.5)
+    parser.add_argument("--vertical-flip-prob", type=float, default=0.0)
     parser.add_argument("--noise-std", type=float, default=0.01)
     parser.add_argument(
         "--allow-missing-groups",
@@ -45,6 +45,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--device", default="auto")
     parser.add_argument("--feature-batch-size", type=int, default=8)
+    parser.add_argument("--samples-per-group-per-batch", type=int, default=8)
     parser.add_argument("--allow-non-focal-baseline", action="store_true")
     parser.add_argument("--resume", action="store_true")
     parser.add_argument("--dry-run", action="store_true")
@@ -52,8 +53,9 @@ def parse_args() -> argparse.Namespace:
 
     if not (1 <= args.fold_start <= args.fold_end <= 25):
         parser.error("fold range must satisfy 1 <= fold-start <= fold-end <= 25")
-    if min(args.epochs, args.rbf_dim, args.feature_batch_size) < 1:
-        parser.error("epochs, rbf-dim and feature-batch-size must be positive")
+    if min(args.epochs, args.rbf_dim, args.feature_batch_size,
+           args.samples_per_group_per_batch) < 1:
+        parser.error("epochs, rbf-dim, feature-batch-size and samples-per-group-per-batch must be positive")
     if not math.isfinite(args.rotation_degrees) or not 0 <= args.rotation_degrees <= 180:
         parser.error("rotation-degrees must be in [0, 180]")
     if any(not math.isfinite(value) or not 0 <= value <= 1 for value in (args.horizontal_flip_prob, args.vertical_flip_prob)):
@@ -98,6 +100,7 @@ def main() -> None:
             "--seed", str(args.seed),
             "--device", args.device,
             "--feature-batch-size", str(args.feature_batch_size),
+            "--samples-per-group-per-batch", str(args.samples_per_group_per_batch),
         ]
         command.append("--balance-groups" if args.balance_groups else "--no-balance-groups")
         command.append("--augmentation" if args.augmentation else "--no-augmentation")

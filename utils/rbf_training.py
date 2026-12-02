@@ -6,6 +6,8 @@ trainable DeepRBF head can save them for its own backward pass.
 """
 from __future__ import annotations
 
+import math
+
 import torch
 from torch.utils.data import DataLoader, Subset
 
@@ -83,6 +85,76 @@ def balanced_four_group_indices(
     combined = torch.cat(pieces)
     permutation = torch.randperm(combined.numel(), generator=generator)
     return combined[permutation], sampled_counts
+
+
+def balanced_four_group_batches(
+    targets: torch.Tensor,
+    clinical_targets: torch.Tensor,
+    *,
+    samples_per_group_per_batch: int = 8,
+    generator: torch.Generator | None = None,
+) -> tuple[list[torch.Tensor], dict[str, int]]:
+    """Build mini-batches with the same number of examples from all four groups.
+
+    Every original sample in each group appears at least once per epoch. Smaller
+    groups are oversampled with replacement to a multiple of the per-group
+    batch size. Each returned batch therefore contains all four groups, allowing
+    the four-group loss to be computed consistently at every optimizer step.
+    """
+    if samples_per_group_per_batch < 1:
+        raise ValueError("samples_per_group_per_batch must be positive")
+
+    counts = deep_rbf_group_counts(targets.cpu(), clinical_targets.cpu())
+    missing = [name for name in FOUR_GROUP_NAMES if counts[name] == 0]
+    if missing:
+        raise ValueError(
+            "Balanced four-group mini-batches require all four groups; "
+            f"missing={missing}, counts={counts}"
+        )
+
+    expert = targets.detach().cpu()
+    clinical = clinical_targets.detach().cpu()
+    unknown = expert == 2
+    masks = {
+        "known_control": expert == 0,
+        "known_parkinson": expert == 1,
+        "rejected_clinical_control": unknown & (clinical == 0),
+        "rejected_clinical_parkinson": unknown & (clinical == 1),
+    }
+    largest_group = max(counts.values())
+    steps = math.ceil(largest_group / samples_per_group_per_batch)
+    target_per_group = steps * samples_per_group_per_batch
+
+    group_epoch_indices: dict[str, torch.Tensor] = {}
+    for name in FOUR_GROUP_NAMES:
+        indices = torch.nonzero(masks[name], as_tuple=False).flatten()
+        permutation = torch.randperm(indices.numel(), generator=generator)
+        indices = indices[permutation]
+        if indices.numel() < target_per_group:
+            extra_positions = torch.randint(
+                low=0,
+                high=indices.numel(),
+                size=(target_per_group - indices.numel(),),
+                generator=generator,
+            )
+            indices = torch.cat([indices, indices[extra_positions]])
+        # Mix original and replacement draws across all mini-batches.
+        indices = indices[torch.randperm(indices.numel(), generator=generator)]
+        group_epoch_indices[name] = indices
+
+    batches: list[torch.Tensor] = []
+    for step in range(steps):
+        start = step * samples_per_group_per_batch
+        end = start + samples_per_group_per_batch
+        pieces = [group_epoch_indices[name][start:end] for name in FOUR_GROUP_NAMES]
+        batch = torch.cat(pieces)
+        batch = batch[torch.randperm(batch.numel(), generator=generator)]
+        batches.append(batch)
+
+    sampled_counts = {
+        name: target_per_group for name in FOUR_GROUP_NAMES
+    }
+    return batches, sampled_counts
 
 
 @torch.no_grad()

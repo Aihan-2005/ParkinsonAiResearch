@@ -16,13 +16,20 @@ from utils.rbf_participant import aggregate_expert_reference
 from utils.rbf_thresholds import clinical_image_metrics
 from utils.metrics import classification_metrics
 
-DEEP_RBF_FORMAT_VERSION = "deep-rbf-thesis-v2"
-SUPPORTED_DEEP_RBF_FORMAT_VERSIONS = {"deep-rbf-thesis-v1", DEEP_RBF_FORMAT_VERSION}
+DEEP_RBF_FORMAT_VERSION = "deep-rbf-thesis-v3"
+SUPPORTED_DEEP_RBF_FORMAT_VERSIONS = {
+    "deep-rbf-thesis-v1",
+    "deep-rbf-thesis-v2",
+    DEEP_RBF_FORMAT_VERSION,
+}
 DEEP_RBF_FIDELITY_NOTE = (
-    "Class-specific affine DeepRBF head based on thesis Fig. 4.7 and Habib Zadeh et al. Eq. 2.3; "
-    "margin objective is adapted from paper Eqs. 3.1-3.2; thesis discusses the four-group loss "
-    "and balancing on printed p. 78 (PDF p. 100). The thesis does not specify the RBF output width, "
-    "literal augmentation transform, exact margin values or threshold-selection objective."
+    "Class-specific affine DeepRBF head follows thesis Fig. 4.7 (printed p. 74, PDF p. 96): "
+    "class-specific A and b transforms followed by an Lp norm. L1 is the main run because the "
+    "thesis reports it as the better distance (printed p. 77, PDF p. 99). The four-group rejection "
+    "set and oversampling follow printed p. 78 (PDF p. 100). The exact four-group margin equation "
+    "and numeric margins, beta, RBF width, augmentation, optimizer schedule and threshold objective "
+    "are project implementation choices; the thesis describes their qualitative goals, not all "
+    "these numeric implementation details."
 )
 VALID_PREDICTION_NAMES = {"control": 0, "parkinson": 1, "unknown": 2}
 
@@ -36,6 +43,9 @@ def load_deep_rbf_checkpoint(checkpoint_path: Path, manifest: Path, root: Path,
     if checkpoint.get("class_names") != ["control", "parkinson", "unknown"]:
         raise ValueError("DeepRBF checkpoint class mapping differs")
     source = checkpoint["source_baseline"]
+    if checkpoint.get("format_version") == DEEP_RBF_FORMAT_VERSION:
+        if checkpoint.get("fold_id") != source.get("fold_id"):
+            raise ValueError("DeepRBF checkpoint fold_id differs from its source baseline")
     if sha256_file(manifest) != source["fold_manifest_sha256"]:
         raise ValueError("DeepRBF checkpoint/manifest hash mismatch")
     baseline_path = Path(baseline_path or source["path"])
@@ -261,6 +271,9 @@ def write_decision_reports(output_dir: Path, image_rows: list[dict], checkpoint:
     report = {
         "status": "ok" if image_rows else "empty_validation",
         "split": split,
+        "fold_id": int(checkpoint["source_baseline"]["fold_id"]),
+        "sample_count": len(image_rows),
+        "participant_count": len({str(row.get("participant_id", "")) for row in image_rows}),
         "stage_checkpoint_sha256": checkpoint.get("stage_checkpoint_sha256"),
         "baseline_sha256": checkpoint["source_baseline"]["sha256"],
         "manifest_sha256": checkpoint["source_baseline"]["fold_manifest_sha256"],

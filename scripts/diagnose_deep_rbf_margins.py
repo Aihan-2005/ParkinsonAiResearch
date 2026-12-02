@@ -71,6 +71,7 @@ def main() -> None:
     device = select_device(args.device)
 
     pooled_wrong_class: list[torch.Tensor] = []
+    pooled_unknown_min: list[torch.Tensor] = []
     pooled_unknown_max: list[torch.Tensor] = []
     fold_reports: list[dict[str, Any]] = []
 
@@ -114,14 +115,18 @@ def main() -> None:
         unknown_mask = targets == 2
         wrong_class_indices = 1 - targets[known_mask]
         wrong_class_distances = distances[known_mask, wrong_class_indices]
+        unknown_min_distances = distances[unknown_mask].min(dim=1).values
         unknown_max_distances = distances[unknown_mask].max(dim=1).values
 
-        if wrong_class_distances.numel() == 0 or unknown_max_distances.numel() == 0:
+        if wrong_class_distances.numel() == 0 or unknown_min_distances.numel() == 0:
             raise ValueError(f"Fold {fold:02d} has no known or expert-Unknown TRAIN distances")
-        if not torch.isfinite(wrong_class_distances).all() or not torch.isfinite(unknown_max_distances).all():
+        if not all(torch.isfinite(value).all() for value in (
+            wrong_class_distances, unknown_min_distances, unknown_max_distances
+        )):
             raise ValueError(f"Fold {fold:02d} produced nonfinite initial distances")
 
         pooled_wrong_class.append(wrong_class_distances)
+        pooled_unknown_min.append(unknown_min_distances)
         pooled_unknown_max.append(unknown_max_distances)
         fold_reports.append({
             "fold_id": fold,
@@ -131,26 +136,35 @@ def main() -> None:
             "training_participants": len({row["participant_id"] for row in training.rows}),
             "four_group_counts": group_counts,
             "wrong_class_distance": _describe(wrong_class_distances, args.quantile),
-            "unknown_max_distance": _describe(unknown_max_distances, args.quantile),
+            "unknown_nearest_class_distance": _describe(unknown_min_distances, args.quantile),
+            "unknown_farthest_class_distance": _describe(unknown_max_distances, args.quantile),
         })
-        del backbone, head, training, distances, wrong_class_distances, unknown_max_distances
+        del (backbone, head, training, distances, wrong_class_distances,
+             unknown_min_distances, unknown_max_distances)
         if torch.cuda.is_available():
             torch.cuda.empty_cache()
 
     all_wrong = torch.cat(pooled_wrong_class)
+    all_unknown_min = torch.cat(pooled_unknown_min)
     all_unknown_max = torch.cat(pooled_unknown_max)
     known_margin = float(torch.quantile(all_wrong, args.quantile))
-    reject_margin = float(torch.quantile(all_unknown_max, args.quantile))
+    # Rejected samples must be outside BOTH class clusters. The nearest class
+    # distance is the limiting one; calibrating from max(d_control, d_parkinson)
+    # can choose a margin that does not constrain the closer class at all.
+    reject_margin = float(torch.quantile(all_unknown_min, args.quantile))
     if not (math.isfinite(known_margin) and known_margin > 0):
         raise ValueError(f"Invalid calibrated known margin: {known_margin}")
     if not (math.isfinite(reject_margin) and reject_margin > 0):
         raise ValueError(f"Invalid calibrated reject margin: {reject_margin}")
 
     report = {
-        "format_version": "deep-rbf-margin-calibration-train-only-v1",
+        "format_version": "deep-rbf-margin-calibration-train-only-v2",
         "method": {
             "known_margin": "quantile of initial wrong-class distances for expert-known TRAIN examples",
-            "reject_margin": "quantile of max(d_control, d_parkinson) for expert-Unknown TRAIN examples",
+            "reject_margin": (
+                "quantile of min(d_control, d_parkinson) for expert-Unknown TRAIN examples; "
+                "nearest-class distance is the limiting distance when pushing Unknown away from both classes"
+            ),
             "initial_head": "class-specific affine DeepRBF with deterministic Xavier initialization",
             "quantile": args.quantile,
         },
@@ -165,11 +179,12 @@ def main() -> None:
         },
         "pooled_counts": {
             "wrong_class_distances": int(all_wrong.numel()),
-            "unknown_examples": int(all_unknown_max.numel()),
+            "unknown_examples": int(all_unknown_min.numel()),
         },
         "pooled_distributions": {
             "wrong_class_distance": _describe(all_wrong, args.quantile),
-            "unknown_max_distance": _describe(all_unknown_max, args.quantile),
+            "unknown_nearest_class_distance": _describe(all_unknown_min, args.quantile),
+            "unknown_farthest_class_distance": _describe(all_unknown_max, args.quantile),
         },
         "folds": fold_reports,
         "manifest_sha256": sha256_file(args.manifest),
