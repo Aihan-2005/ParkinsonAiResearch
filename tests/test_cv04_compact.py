@@ -7,7 +7,7 @@ import torch
 
 from training import train_cv04_compact as compact
 from training import metric_knn
-import train_representation
+from training import representation as train_representation
 from test_representation_pipeline import TinyFrozenBackbone, representation_data
 from utils.io import sha256_file
 from utils.representation_pipeline import load_stage

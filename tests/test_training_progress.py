@@ -153,3 +153,22 @@ def test_notebook_stream_shows_progress_and_propagates_failure(monkeypatch, caps
     output = capsys.readouterr().out
     assert "training log" in output and PREFIX not in output
     assert "training log" in log.read_text() and PREFIX not in log.read_text()
+
+
+def test_baseline_fold_runner_uses_module_without_root_wrapper(tmp_path):
+    import json
+    import sys
+    from training import baseline
+
+    manifest = tmp_path / "manifest.csv"
+    manifest.touch()
+    summary = tmp_path / "summary.json"
+    baseline.run_folds(["--manifest", str(manifest), "--root", str(tmp_path),
+        "--checkpoint-dir", str(tmp_path / "checkpoints"), "--summary-path", str(summary),
+        "--fold-start", "1", "--fold-end", "2", "--dry-run"])
+    runs = json.loads(summary.read_text())["runs"]
+    assert len(runs) == 2
+    for fold, run in enumerate(runs, 1):
+        assert run["command"][:4] == [sys.executable, "-u", "-m", "training.baseline"]
+        assert run["command"][run["command"].index("--fold-id") + 1] == str(fold)
+        assert run["status"] == "dry_run"

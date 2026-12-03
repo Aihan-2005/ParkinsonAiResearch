@@ -7,8 +7,8 @@ import sys
 import pytest
 import torch
 
-import eval_representation
-import train_representation
+from evaluation import representation as eval_representation
+from training import representation as train_representation
 from training import metric_knn
 from evaluation import tune_contrastive_knn
 from evaluation.predict_contrastive_knn import predict_images

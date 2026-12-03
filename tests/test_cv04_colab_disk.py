@@ -11,7 +11,7 @@ from types import SimpleNamespace
 import pytest
 import torch
 
-import train_representation
+from training import representation as train_representation
 from test_representation_pipeline import representation_data
 from utils.io import sha256_file, write_json
 from utils.representation_pipeline import load_stage
@@ -222,7 +222,7 @@ def test_run_all_with_five_finished_folds_waits_without_touching_missing_fold_si
 
 def test_completed_notebook_schedule_selects_reloads_and_exports(
         representation_data, disk_helpers, monkeypatch):
-    import eval_representation
+    from evaluation import representation as eval_representation
     from evaluation import tune_contrastive_knn
 
     data = representation_data

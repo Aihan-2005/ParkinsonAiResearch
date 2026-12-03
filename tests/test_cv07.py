@@ -6,7 +6,7 @@ import sys
 import pytest
 import torch
 
-import eval_representation
+from evaluation import representation as eval_representation
 from evaluation import predict_triplet_knn
 from training import metric_knn
 from evaluation import tune_triplet_knn

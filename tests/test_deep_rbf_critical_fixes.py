@@ -26,7 +26,7 @@ def test_strict_thesis_loss_fails_when_one_of_four_groups_is_missing():
     targets = torch.tensor([0, 1, 2])
     clinical = torch.tensor([-1, -1, 0])
     criterion = DeepRBFLoss(require_all_groups=True)
-    with pytest.raises(ValueError, match="requires all four thesis groups"):
+    with pytest.raises(ValueError, match="requires all four groups"):
         criterion(distances, targets, clinical)
 
 
@@ -93,8 +93,10 @@ def test_decision_report_separates_expert_and_clinical_references(tmp_path):
         },
     ]
     checkpoint = {
+        "fold_id": 1,
         "stage_checkpoint_sha256": "stage-hash",
         "source_baseline": {
+            "fold_id": 1,
             "sha256": "baseline-hash",
             "fold_manifest_sha256": "manifest-hash",
         },
