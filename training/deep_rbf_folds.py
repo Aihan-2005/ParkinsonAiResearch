@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import shlex
 import subprocess
 import sys
@@ -30,6 +31,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--distance", choices=("l1", "l2"), default="l1")
     parser.add_argument("--distance-power", choices=("norm", "p_power"), default="norm")
     parser.add_argument("--beta", type=float, default=1.0)
+    parser.add_argument("--ranking-weight", type=float, default=0.0)
+    parser.add_argument("--ranking-margin-fraction", type=float, default=0.25)
     parser.add_argument("--balance-groups", action=argparse.BooleanOptionalAction, default=True)
     parser.add_argument("--group-sampling", choices=("balanced_oversample", "none"), default="balanced_oversample")
     parser.add_argument("--augmentation", action=argparse.BooleanOptionalAction, default=True)
@@ -53,6 +56,10 @@ def parse_args() -> argparse.Namespace:
         parser.error("fold range must be between 1 and 25")
     if min(args.epochs, args.rbf_dim, args.feature_batch_size, args.samples_per_group_per_batch) < 1:
         parser.error("epochs, rbf-dim and batch sizes must be positive")
+    if not math.isfinite(args.ranking_weight) or args.ranking_weight < 0:
+        parser.error("ranking-weight must be finite and nonnegative")
+    if not math.isfinite(args.ranking_margin_fraction) or not 0 < args.ranking_margin_fraction <= 1:
+        parser.error("ranking-margin-fraction must be in (0, 1]")
     if not args.margin_report.is_file():
         parser.error(f"margin report does not exist: {args.margin_report}")
     if not args.baseline_dir.is_dir() or not args.manifest.is_file() or not args.root.is_dir():
@@ -87,6 +94,8 @@ def main() -> None:
             "--distance", args.distance,
             "--distance-power", args.distance_power,
             "--beta", str(args.beta),
+            "--ranking-weight", str(args.ranking_weight),
+            "--ranking-margin-fraction", str(args.ranking_margin_fraction),
             "--group-sampling", args.group_sampling,
             "--rotation-degrees", str(args.rotation_degrees),
             "--horizontal-flip-prob", str(args.horizontal_flip_prob),

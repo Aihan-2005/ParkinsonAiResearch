@@ -97,6 +97,8 @@ def parse_args() -> argparse.Namespace:
         default=1.0,
         help="Relative weight of rejected examples; tune on development data.",
     )
+    parser.add_argument("--ranking-weight", type=float, default=0.0)
+    parser.add_argument("--ranking-margin-fraction", type=float, default=0.25)
     parser.add_argument(
         "--balance-groups",
         action=argparse.BooleanOptionalAction,
@@ -178,6 +180,10 @@ def parse_args() -> argparse.Namespace:
         for value in (args.known_margin, args.reject_margin)
     ):
         parser.error("known/reject fallback margins must be finite and positive")
+    if not math.isfinite(args.ranking_weight) or args.ranking_weight < 0:
+        parser.error("ranking-weight must be finite and nonnegative")
+    if not math.isfinite(args.ranking_margin_fraction) or not 0 < args.ranking_margin_fraction <= 1:
+        parser.error("ranking-margin-fraction must be in (0, 1]")
     if not math.isfinite(args.beta) or args.beta < 0:
         parser.error("beta must be finite and nonnegative")
     if not math.isfinite(args.rotation_degrees) or not 0 <= args.rotation_degrees <= 180:
@@ -470,6 +476,13 @@ def main() -> None:
         "feature_batch_size": args.feature_batch_size,
     }
 
+    if args.ranking_weight:
+        config["ranking_extension"] = {
+            "version": "known-relative-hinge-v1",
+            "weight": args.ranking_weight,
+            "margin_fraction_of_known_margin": args.ranking_margin_fraction,
+        }
+
     training_ids = [row["drawing_id"] for row in train_dataset.rows]
     participant_ids = [row["participant_id"] for row in train_dataset.rows]
     assert_no_participant_overlap(
@@ -512,6 +525,11 @@ def main() -> None:
             else "random_minibatches_with_sample_mean"
         ),
     }
+    if args.ranking_weight:
+        diagnostics["ranking_extension"] = {
+            **config["ranking_extension"],
+            "effective_margin": args.ranking_margin_fraction * known_margin,
+        }
     if not baseline_is_focal:
         diagnostics["baseline_focal_fidelity_warning"] = (
             "The thesis specifies a Focal-trained WideResNet. The source checkpoint does not identify focal loss. "
@@ -549,6 +567,8 @@ def main() -> None:
         known_margin=known_margin,
         reject_margin=reject_margin,
         beta=args.beta,
+        ranking_weight=args.ranking_weight,
+        ranking_margin_fraction=args.ranking_margin_fraction,
         balance_groups=args.balance_groups,
         require_all_groups=strict_batch_groups,
     )
@@ -664,9 +684,12 @@ def main() -> None:
             "rejected_clinical_control_loss",
             "rejected_clinical_parkinson_loss",
             "known_loss",
+            "ranking_loss",
             "reject_loss",
             "total_loss",
         )
+        if not args.ranking_weight:
+            component_names = tuple(name for name in component_names if name != "ranking_loss")
         component_sums = {name: 0.0 for name in component_names}
         group_names = FOUR_GROUP_NAMES
         group_distance_sums = {
