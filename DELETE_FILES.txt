@@ -1,0 +1,6 @@
+پس از اجرای apply_rbf_cleanup.py این فایل‌های قدیمی از مسیر فعال حذف می‌شوند:
+- utils/deep_rbf.py
+- utils/deep_rbf_thresholds.py
+- tests/test_deep_rbf_final_notebook.py (تست قدیمی که به Notebook ناموجود اشاره می‌کرد)
+
+تست جایگزین در tests/test_deep_rbf_pipeline_wiring.py قرار دارد. کدهای حذف‌شده در Git history مخزن باقی می‌مانند.
