@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import csv
 import json
+import math
 from pathlib import Path
 
 import torch
@@ -61,6 +62,26 @@ def _eligible_local_validation(local: dict, min_per_class: int) -> bool:
         seen[participant] = label
         groups[label].add(participant)
     return all(len(group) >= min_per_class for group in groups.values())
+
+
+def _comparable_config(config: dict, fold: int) -> dict:
+    """Ignore only values intentionally calibrated per training fold."""
+    shared = dict(config)
+    calibration = shared.get("margin_calibration")
+    if not isinstance(calibration, dict) or calibration.get("source") != "fold_specific_train_only_calibration":
+        return shared  # Manual / legacy margins still have to match exactly.
+    if calibration.get("fold_id") != fold:
+        raise ValueError(f"Margin calibration fold does not match checkpoint fold {fold}")
+    if calibration.get("format_version") != "deep-rbf-margin-calibration-train-only-v3-fold-specific":
+        raise ValueError("Unsupported fold-specific margin calibration")
+    if not calibration.get("report_sha256"):
+        raise ValueError("Missing margin calibration report hash")
+    for name in ("known_margin", "reject_margin"):
+        value = shared.pop(name, None)
+        if not isinstance(value, (int, float)) or not math.isfinite(value) or value <= 0:
+            raise ValueError(f"Invalid {name} in fold {fold}")
+    shared["margin_calibration"] = {k: v for k, v in calibration.items() if k != "fold_id"}
+    return shared
 
 
 def main() -> None:
@@ -136,9 +157,12 @@ def main() -> None:
             or config.get("head") != "class_specific_affine_deep_rbf"
         ):
             raise ValueError(f"Fold {fold} DeepRBF config does not match requested head/distance")
+        if checkpoint["source_baseline"]["fold_id"] != fold:
+            raise ValueError(f"Checkpoint does not belong to fold {fold}")
+        comparable = _comparable_config(config, fold)
         if common_config is None:
-            common_config = dict(config)
-        elif config != common_config:
+            common_config = comparable
+        elif comparable != common_config:
             raise ValueError("Fold-specific DeepRBF training configurations differ; do not pool them")
 
         validation = extract_features(
@@ -269,6 +293,9 @@ def main() -> None:
         "distance_grid": distance_grid,
         "gap_grid": gap_grid,
         "deep_rbf_config": common_config,
+        "fold_margins": {str(fold): {name: record["checkpoint"]["config"].get(name)
+                                     for name in ("known_margin", "reject_margin")}
+                         for fold, record in fold_records.items()},
         "stage_format_version": common_stage[0],
         "stage_completed_epoch": common_stage[1],
         "manifest_sha256": sha256_file(args.manifest),

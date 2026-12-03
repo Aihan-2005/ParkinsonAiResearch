@@ -72,12 +72,10 @@ def main() -> None:
     if missing:
         raise ValueError(f"Margin report is missing fold(s): {missing}")
 
-    train_script = Path(__file__).resolve().parents[1] / "train_deep_rbf.py"
-
     for fold, baseline in baselines.items():
         output_dir = args.output_root / f"fold{fold:02d}_{args.distance}_{args.distance_power}"
         command = [
-            sys.executable, str(train_script),
+            sys.executable, "-m", "training.deep_rbf",
             "--baseline-checkpoint", str(baseline),
             "--fold-id", str(fold),
             "--manifest", str(args.manifest),

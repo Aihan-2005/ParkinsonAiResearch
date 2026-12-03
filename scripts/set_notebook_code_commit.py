@@ -1,4 +1,4 @@
-"""Pin the FINAL DeepRBF Colab notebook to the exact committed source revision."""
+"""Pin the DeepRBF Colab notebook to the exact committed source revision."""
 from __future__ import annotations
 
 import argparse
@@ -7,8 +7,10 @@ import re
 from pathlib import Path
 
 
-DEFAULT_NOTEBOOK = Path("notebooks/DeepRBF_ThreeStage_Training_Colab_Compact_FINAL.ipynb")
-COMMIT_PATTERN = re.compile(r'(?m)^(?P<prefix>\s*CODE_COMMIT\s*=\s*")[0-9a-fA-F]{40}(?P<suffix>"\s*)$')
+DEFAULT_NOTEBOOK = Path("notebooks/02_DeepRBF_L1_GPU_Retrain.ipynb")
+COMMIT_PATTERN = re.compile(
+    r"(?m)^(?P<prefix>[ \t]*GITHUB_COMMIT[ \t]*=[ \t]*)(?P<quote>['\"])(?:[0-9a-fA-F]{40}|SET_COMMIT_AFTER_PUSH)(?P=quote)"
+)
 
 
 def main() -> None:
@@ -29,7 +31,7 @@ def main() -> None:
             continue
         source = "".join(cell.get("source", []))
         updated, count = COMMIT_PATTERN.subn(
-            lambda match: f'{match.group("prefix")}{args.commit.lower()}{match.group("suffix")}',
+            lambda match: f'{match.group("prefix")}{match.group("quote")}{args.commit.lower()}{match.group("quote")}',
             source,
         )
         if count:
@@ -38,7 +40,7 @@ def main() -> None:
 
     if matches != 1:
         raise ValueError(
-            f"Expected exactly one CODE_COMMIT assignment, found {matches}; "
+            f"Expected exactly one GITHUB_COMMIT assignment, found {matches}; "
             "Notebook was not modified."
         )
 

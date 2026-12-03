@@ -605,10 +605,6 @@ def run_folds(argv: list[str] | None = None) -> None:
         raise SystemExit("fold range must satisfy 1 <= fold-start <= fold-end <= 25")
     _validate_training_options(args)
 
-    train_script = ROOT_DIR / "train.py"
-    if not train_script.is_file():
-        raise SystemExit(f"Baseline entry point not found: {train_script}")
-
     manifest_hash = sha256_file(args.manifest)
     summary = {
         "started_at_utc": datetime.now(timezone.utc).isoformat(),
@@ -679,7 +675,7 @@ def run_folds(argv: list[str] | None = None) -> None:
         common.append("--overwrite")
 
     for fold_id in range(args.fold_start, args.fold_end + 1):
-        command = [sys.executable, "-u", str(train_script), "--fold-id", str(fold_id), *common]
+        command = [sys.executable, "-u", "-m", "training.baseline", "--fold-id", str(fold_id), *common]
         if args.progress_json:
             emit_progress("fold_start", fold=fold_id)
         print("\n" + "=" * 78)

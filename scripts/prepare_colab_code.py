@@ -48,7 +48,7 @@ OSM_FILES = (
 
 
 def code_paths(root: Path) -> list[Path]:
-    paths = [*root.glob("*.py"), root / "requirements.txt"]
+    paths = [root / "requirements.txt"]
     for package in SOURCE_PACKAGES:
         paths.extend((root / package).rglob("*.py"))
     return sorted(paths)

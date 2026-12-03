@@ -222,6 +222,11 @@ def _resolve_margin_values(
             f"{MARGIN_REPORT_FORMAT_VERSION!r}; got {report.get('format_version')!r}."
         )
 
+    if (report.get("validation_loaded") is not False
+            or report.get("heldout_test_loaded_or_evaluated") is not False
+            or report.get("method", {}).get("no_cross_fold_pooling") is not True):
+        raise ValueError("Margin report must be fold-specific and TRAIN-only")
+
     current_manifest_sha = sha256_file(args.manifest)
     if report.get("manifest_sha256") != current_manifest_sha:
         raise ValueError(
@@ -533,6 +538,7 @@ def main() -> None:
         )
     output_dir.mkdir(parents=True, exist_ok=True)
 
+    seed_everything(args.seed)
     model = DeepRBF(
         int(source["feature_dim"]),
         args.rbf_dim,
@@ -841,7 +847,7 @@ def main() -> None:
     print(f"DeepRBF checkpoint: {last_path}")
     print(
         "Validation distances exported; tune rejection thresholds on validation only "
-        "with tune_deep_rbf_thresholds_all_folds.py."
+        "with python -m evaluation.deep_rbf_thresholds."
     )
     print("Held-out test was not loaded or evaluated.")
 
