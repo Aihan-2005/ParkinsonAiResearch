@@ -18,6 +18,7 @@ from config.experiments import OSM
 from utils.baseline_checkpoints import discover_baselines
 from utils.io import sha256_file, write_json
 from utils.loops import select_device
+from utils.embedding_projection import PROJECTION_FORMAT_VERSION, EmbeddingProjection
 from utils.osm import OSMEmbeddingModel
 from utils.osm_loss import OSMLoss
 from utils.osm_pipeline import (
@@ -150,6 +151,11 @@ def _train_fold(argv: list[str]) -> None:
         "branch": "osm_knn",
         "embedding_dim": args.embedding_dim,
         "normalize": args.normalize,
+        "projection": EmbeddingProjection.build_config(
+            input_dim=int(source["feature_dim"]),
+            embedding_dim=args.embedding_dim,
+            normalize=args.normalize,
+        ),
         "lambda_min": args.lambda_min,
         "lambda_max": args.lambda_max,
         "alpha": args.alpha,
@@ -241,6 +247,7 @@ def _train_fold(argv: list[str]) -> None:
         model.train()
         return {
             "format_version": OSM_FORMAT_VERSION,
+            "projection_format_version": PROJECTION_FORMAT_VERSION,
             "stage": "osm_projection_score_head_knn",
             "config": config,
             "config_digest": digest,
